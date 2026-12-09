@@ -15,9 +15,11 @@ from pyspark.sql.functions import (
 )
 from pyspark.sql.window import Window
 
+from pipeline_config import layer_table
+
 
 @dp.materialized_view(
-    name="gold.vwap_analysis",
+    name=layer_table("gold", "vwap_analysis"),
     table_properties={
         "quality": "gold",
         "delta.autoOptimize.optimizeWrite": "true",
@@ -28,10 +30,10 @@ from pyspark.sql.window import Window
 def vwap_analysis():
 
     # 1. Read clean 5-minute VWAP from Silver
-    vwap_df = spark.read.table("silver.vwap")
+    vwap_df = spark.read.table(layer_table("silver", "vwap"))
 
     # 2. Read 1-minute OHLCV candles from Silver and aggregate to 5-minute boundaries
-    candles_df = spark.read.table("silver.candles")
+    candles_df = spark.read.table(layer_table("silver", "candles"))
 
     candles_5m = (
         candles_df

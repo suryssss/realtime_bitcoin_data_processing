@@ -34,8 +34,10 @@ jobs:
       - name: Run Ingestion, Processing, Backend & Tracing Unit Tests
         run: python -m unittest discover -s tests -v
 
-      - name: Run Databricks Validator Unit Tests
-        run: python -m unittest marketpulse_databricks/tests/test_validator.py -v
+      - name: Run Databricks Unit Tests
+        run: |
+          python -m unittest marketpulse_databricks/tests/test_validator.py -v
+          python -m unittest marketpulse_databricks/tests/test_pipeline_config.py -v
 
       - name: Compile-Check Python Modules
         run: |
@@ -60,9 +62,11 @@ jobs:
         working-directory: frontend
         run: npm ci
 
-      - name: Build Production Bundle
+      - name: Typecheck & Build Production Bundle
         working-directory: frontend
-        run: npm run build
+        run: |
+          npm run lint
+          npm run build
 
   docker-compose-validate:
     name: "Validate Docker Compose & Images"

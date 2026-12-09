@@ -11,15 +11,22 @@ from pyspark.sql.functions import (
 )
 
 
+from pipeline_config import layer_table
+
+
 @dp.materialized_view(
-    name="gold.volume_analysis",
-    table_properties={"quality": "gold"},
+    name=layer_table("gold", "volume_analysis"),
+    table_properties={
+        "quality": "gold",
+        "delta.autoOptimize.optimizeWrite": "true",
+        "delta.autoOptimize.autoCompact": "true",
+    },
     cluster_by=["product_id", "window_start"],
 )
 def volume_analysis():
 
     # 1. Read cleaned trades from Silver
-    trades = spark.read.table("silver.trades")
+    trades = spark.read.table(layer_table("silver", "trades"))
     notional_usd = col("price") * col("quantity")
 
     # 2. Segment volume into USD-notional trade size tiers over 1-hour windows

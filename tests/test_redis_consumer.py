@@ -138,6 +138,8 @@ class TestOptimizedRedisConsumer(unittest.TestCase):
         )
         self.assertEqual(get_event_sequence("trades.raw", {"trade_id": "42"}), 42)
         self.assertEqual(get_event_sequence("candles.1m", {"product_id": "BTC-USD"}), 0)
+        self.assertEqual(get_event_sequence("candles.1m", {"product_id": "BTC-USD", "trade_count": 17}), 17)
+        self.assertEqual(get_event_sequence("vwap.5m", {"product_id": "BTC-USD", "trade_count": 99}), 99)
 
     def test_fast_avro_decoder_caches_schema_by_id(self):
         sr_client = MagicMock()
@@ -462,6 +464,131 @@ class TestOptimizedRedisConsumer(unittest.TestCase):
         self.assertIn("_age_ms", snap["latest_trade"])
         self.assertIsNone(snap["vwap_5m"])
         self.assertIsNone(snap["latest_anomaly"])
+
+    def test_transient_schema_registry_error_retries_same_batch_without_skipping(self):
+        sr_client = MagicMock()
+        sr_client.get_schema.side_effect = [
+            requests.ConnectionError("sr blip 1"),
+            requests.ConnectionError("sr blip 2"),
+            requests.ConnectionError("sr blip 3"),
+            requests.ConnectionError("sr blip 4"),
+            Schema(json.dumps(self.trade_schema), "AVRO"),
+        ]
+        stop_event = threading.Event()
+        decoder = FastAvroDecoder(sr_client, stop_event=stop_event)
+        fake_redis = _FakeRedis()
+        processor = MarketStateConsumer(redis_client=fake_redis, decoder=decoder)
+
+        raw = _encode_confluent_avro(
+            self.trade_schema,
+            1,
+            {
+                "trade_id": "88",
+                "product_id": "BTC-USD",
+                "price": "97000.0",
+                "quantity": "0.5",
+                "side": "BUY",
+                "trade_time": "2026-12-03T10:00:02.000Z",
+                "exchange": "COINBASE",
+            },
+        )
+        msg = _make_kafka_msg("trades.raw", 0, 50, raw)
+        kafka_consumer = MagicMock()
+        calls = {"n": 0}
+
+        def consume_once(**_kwargs):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return [msg]
+            stop_event.set()
+            return []
+
+        kafka_consumer.consume.side_effect = consume_once
+        with patch.object(stop_event, "wait", return_value=False):
+            processor.run(kafka_consumer, stop_event, {("trades.raw", 0)})
+
+        self.assertEqual(fake_redis.store["market:BTC-USD:latest"]["price"], "97000.0")
+        kafka_consumer.store_offsets.assert_called_once_with(
+            offsets=[TopicPartition("trades.raw", 0, 51)]
+        )
+
+    def test_cdc_events_update_thresholds_and_trigger_dynamic_anomalies_and_alerts(self):
+        sr_client = MagicMock()
+        sr_client.get_schema.return_value = Schema(json.dumps(self.trade_schema), "AVRO")
+        decoder = FastAvroDecoder(sr_client)
+        fake_redis = _FakeRedis()
+        processor = MarketStateConsumer(redis_client=fake_redis, decoder=decoder)
+
+        cfg_payload = json.dumps({
+            "payload": {
+                "op": "u",
+                "ts_ms": 1796292000100,
+                "after": {
+                    "product_id": "BTC-USD",
+                    "is_active": True,
+                    "whale_threshold_usd": 50000.0,
+                    "updated_at": "2026-12-03T10:00:00Z",
+                },
+            }
+        }).encode("utf-8")
+        rule_payload = json.dumps({
+            "payload": {
+                "op": "c",
+                "ts_ms": 1796292000150,
+                "after": {
+                    "rule_id": 7,
+                    "product_id": "BTC-USD",
+                    "condition_type": "PRICE_ABOVE",
+                    "threshold": 95000.0,
+                    "enabled": True,
+                },
+            }
+        }).encode("utf-8")
+        trade_raw = _encode_confluent_avro(
+            self.trade_schema,
+            1,
+            {
+                "trade_id": "901",
+                "product_id": "BTC-USD",
+                "price": "96000.0",
+                "quantity": "0.6",
+                "side": "BUY",
+                "trade_time": "2026-12-03T10:00:05.000Z",
+                "exchange": "COINBASE",
+            },
+        )
+        msgs = [
+            _make_kafka_msg("cdc.marketpulse.public.product_configs", 0, 1, cfg_payload),
+            _make_kafka_msg("cdc.marketpulse.public.alert_rules", 0, 1, rule_payload),
+            _make_kafka_msg("trades.raw", 0, 10, trade_raw),
+        ]
+
+        pending, offsets, stats = processor.coalesce_batch(msgs)
+        self.assertEqual(stats["consumed"], 3)
+        self.assertIn("config:product:BTC-USD", pending)
+        self.assertIn("config:alerts:BTC-USD", pending)
+        self.assertIn("market:BTC-USD:anomaly:latest", pending)
+        self.assertIn("market:BTC-USD:alert:latest", pending)
+
+        written, _ = processor.flush_pending(pending)
+        self.assertEqual(written, 5)
+        self.assertEqual(fake_redis.store["market:BTC-USD:anomaly:latest"]["anomaly_type"], "LARGE_TRADE_CDC")
+        self.assertEqual(fake_redis.store["market:BTC-USD:alert:latest"]["rule_id"], "7")
+        self.assertEqual(offsets[("cdc.marketpulse.public.alert_rules", 0)], 2)
+
+        # Verify MarketStateReader.get_cdc_state reads CDC product config, rules, and latest alert
+        mock_redis = MagicMock()
+        mock_pipe = MagicMock()
+        mock_pipe.execute.return_value = [
+            fake_redis.store["config:product:BTC-USD"],
+            fake_redis.store["config:alerts:BTC-USD"],
+            fake_redis.store["market:BTC-USD:alert:latest"],
+        ]
+        mock_redis.pipeline.return_value = mock_pipe
+        cdc_state = MarketStateReader(redis_client=mock_redis).get_cdc_state("btc-usd")
+        self.assertEqual(cdc_state["product_id"], "BTC-USD")
+        self.assertEqual(cdc_state["alert_rules"][0]["rule_id"], "7")
+        self.assertEqual(cdc_state["latest_alert"]["condition_type"], "PRICE_ABOVE")
 
 
 if __name__ == "__main__":

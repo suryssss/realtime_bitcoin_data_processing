@@ -10,6 +10,11 @@ resources:
       root_path: "../src/marketpulse_databricks_etl"
       continuous: true
 
+      configuration:
+        marketpulse.bronze_schema: ${var.bronze_schema}
+        marketpulse.silver_schema: ${var.silver_schema}
+        marketpulse.gold_schema: ${var.gold_schema}
+
       libraries:
         - glob:
             include: ../src/marketpulse_databricks_etl/transformations/**

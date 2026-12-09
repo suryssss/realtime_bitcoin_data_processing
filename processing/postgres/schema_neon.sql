@@ -66,3 +66,6 @@ CREATE TABLE IF NOT EXISTS trades_recent (
 CREATE INDEX IF NOT EXISTS idx_trades_recent_product_time
     ON trades_recent (product_id, trade_time DESC);
 
+CREATE INDEX IF NOT EXISTS idx_trades_recent_trade_time
+    ON trades_recent (trade_time);
+

@@ -34,9 +34,28 @@ def get_cdc_dsn() -> str:
     return f"postgresql://{user}:{password}@{host}:{port}/{dbname}"
 
 
+_PRODUCTS_CACHE_KEY: tuple[str | None, str | None] | None = None
+_PRODUCTS_CACHE_VALUE: list[str] = []
+
+
 def get_supported_products() -> list[str]:
-    raw = os.getenv("PRODUCTS") or os.getenv("PRODUCT_IDS", "BTC-USD,ETH-USD,SOL-USD")
-    return sorted({p.strip().upper() for p in raw.split(",") if p.strip()})
+    global _PRODUCTS_CACHE_KEY, _PRODUCTS_CACHE_VALUE
+    raw_products = os.getenv("PRODUCTS")
+    raw_product_ids = os.getenv("PRODUCT_IDS")
+    cache_key = (raw_products, raw_product_ids)
+    if _PRODUCTS_CACHE_KEY == cache_key and _PRODUCTS_CACHE_VALUE:
+        return _PRODUCTS_CACHE_VALUE
+
+    raw = raw_products or raw_product_ids or "BTC-USD,ETH-USD,SOL-USD"
+    parsed = sorted({p.strip().upper() for p in raw.split(",") if p.strip()})
+    _PRODUCTS_CACHE_KEY = cache_key
+    _PRODUCTS_CACHE_VALUE = parsed
+    return parsed
+
+
+def get_admin_api_key() -> str:
+    """Optional API key protecting operational CDC config mutations."""
+    return os.getenv("BACKEND_ADMIN_API_KEY", "").strip()
 
 
 REDIS_CONFIG: dict = {

@@ -39,19 +39,28 @@ export default function DashboardPage() {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   useEffect(() => {
-    fetchProducts()
-      .then((list) => {
-        if (list.length > 0) {
+    let active = true;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const loadProducts = async () => {
+      try {
+        const list = await fetchProducts();
+        if (active && list.length > 0) {
           setProducts(list);
-          if (!list.includes(selectedProduct)) {
-            setSelectedProduct(list[0]);
-          }
+          setSelectedProduct((curr) => (list.includes(curr) ? curr : list[0]));
         }
-      })
-      .catch(() => {
-        // Keep defaults while backend boots
-      });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+      } catch {
+        if (active) {
+          retryTimer = setTimeout(loadProducts, 5000);
+        }
+      }
+    };
+
+    loadProducts();
+    return () => {
+      active = false;
+      if (retryTimer) clearTimeout(retryTimer);
+    };
   }, []);
 
   const loadHistoricalData = useCallback(async (productId: string) => {
@@ -86,12 +95,15 @@ export default function DashboardPage() {
     return () => clearInterval(interval);
   }, [selectedProduct, loadHistoricalData]);
 
-  // Refresh watchlist prices across all assets every 3s
+  // Refresh watchlist prices for inactive pairs every 5s (active pair streams over WebSocket)
   useEffect(() => {
     let active = true;
+    const otherProducts = products.filter((pid) => pid !== selectedProduct);
+    if (otherProducts.length === 0) return;
+
     const pollWatchlist = async () => {
       const entries = await Promise.all(
-        products.map(async (pid) => {
+        otherProducts.map(async (pid) => {
           try {
             const snap = await fetchSnapshot(pid);
             return [pid, snap] as const;
@@ -110,23 +122,27 @@ export default function DashboardPage() {
       });
     };
     pollWatchlist();
-    const timer = setInterval(pollWatchlist, 3000);
+    const timer = setInterval(pollWatchlist, 5000);
     return () => {
       active = false;
       clearInterval(timer);
     };
-  }, [products]);
+  }, [products, selectedProduct]);
 
   useEffect(() => {
     let ws: WebSocket | null = null;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
     let stopped = false;
+    let retryMs = 1000;
 
     const connect = () => {
       if (stopped) return;
       ws = new WebSocket(`${WS_BASE_URL}/ws/market/${encodeURIComponent(selectedProduct)}`);
 
-      ws.onopen = () => setWsConnected(true);
+      ws.onopen = () => {
+        retryMs = 1000;
+        setWsConnected(true);
+      };
 
       ws.onmessage = (event) => {
         try {
@@ -160,7 +176,9 @@ export default function DashboardPage() {
       ws.onclose = () => {
         setWsConnected(false);
         if (!stopped) {
-          reconnectTimer = setTimeout(connect, 2000);
+          const jitter = Math.floor(Math.random() * 500);
+          reconnectTimer = setTimeout(connect, retryMs + jitter);
+          retryMs = Math.min(retryMs * 2, 30000);
         }
       };
 

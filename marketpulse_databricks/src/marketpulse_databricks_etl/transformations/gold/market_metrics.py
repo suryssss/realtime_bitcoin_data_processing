@@ -8,14 +8,17 @@ from pyspark.sql.functions import (
     min as _min,
     min_by,
     round as _round,
+    struct,
     sum as _sum,
     when,
     window,
 )
 
+from pipeline_config import layer_table
+
 
 @dp.materialized_view(
-    name="gold.market_metrics",
+    name=layer_table("gold", "market_metrics"),
     table_properties={
         "quality": "gold",
         "delta.autoOptimize.optimizeWrite": "true",
@@ -26,9 +29,10 @@ from pyspark.sql.functions import (
 def market_metrics():
 
     # 1. Read cleaned and deduplicated trades from Silver
-    silver_trades = spark.read.table("silver.trades")
+    silver_trades = spark.read.table(layer_table("silver", "trades"))
 
-    # 2. Compute 1-hour tumbling window aggregations
+    # 2. Compute 1-hour tumbling window aggregations with deterministic tie-breaking
+    order_key = struct(col("trade_time"), col("trade_id"))
     metrics = (
         silver_trades
         .groupBy(
@@ -37,10 +41,10 @@ def market_metrics():
         )
         .agg(
             # OHLC Price Dynamics
-            min_by("price", "trade_time").alias("open_price"),
+            min_by(col("price"), order_key).alias("open_price"),
             _max("price").alias("high_price"),
             _min("price").alias("low_price"),
-            max_by("price", "trade_time").alias("close_price"),
+            max_by(col("price"), order_key).alias("close_price"),
 
             # Volume & Turnover
             _sum("quantity").alias("total_volume"),

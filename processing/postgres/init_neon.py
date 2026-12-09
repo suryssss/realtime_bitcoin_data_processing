@@ -18,6 +18,8 @@ def apply_neon_schema(conn: psycopg.Connection) -> None:
     """Apply historical analytics DDL idempotently to Neon/PostgreSQL."""
     ddl = SCHEMA_PATH.read_text(encoding="utf-8")
     with conn.cursor() as cur:
+        # Serialize concurrent replica startup DDL to avoid catalog race conditions.
+        cur.execute("SELECT pg_advisory_xact_lock(74829103);")
         cur.execute(ddl)
     conn.commit()
     logger.info("Verified PostgreSQL historical analytics schema (%s)", SCHEMA_PATH.name)

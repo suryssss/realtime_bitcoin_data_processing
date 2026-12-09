@@ -16,7 +16,7 @@ SELECT
     COUNT(*) AS trade_count
 FROM TABLE(
     TUMBLE(
-        TABLE trades_valid_time,
+        TABLE `marketpulse`.`market_pulse`.`trades_valid_time`,
         DESCRIPTOR(event_time_ms),
         INTERVAL '5' MINUTE
     )

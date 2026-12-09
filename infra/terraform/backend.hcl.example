@@ -1,0 +1,6 @@
+bucket         = "your-terraform-state-bucket"
+key            = "marketpulse/terraform.tfstate"
+region         = "us-east-2"
+dynamodb_table = "your-terraform-locks"
+encrypt        = true
+

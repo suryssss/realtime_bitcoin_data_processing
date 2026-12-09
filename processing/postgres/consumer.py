@@ -24,7 +24,11 @@ from processing.common.kafka_avro import (  # noqa: E402
     TransientDecoderError,
     commit_stored_offsets,
 )
-from processing.common.tracing import init_tracing, start_linked_consumer_span  # noqa: E402
+from processing.common.tracing import (  # noqa: E402
+    init_tracing,
+    shutdown_tracing,
+    start_linked_consumer_span,
+)
 from processing.postgres.config import (  # noqa: E402
     CONSUMER_AUTO_COMMIT_INTERVAL_MS,
     CONSUMER_AUTO_OFFSET_RESET,
@@ -74,7 +78,9 @@ ON CONFLICT (product_id, window_start) DO UPDATE SET
     close_price = EXCLUDED.close_price,
     volume = EXCLUDED.volume,
     trade_count = EXCLUDED.trade_count,
-    ingested_at = NOW();
+    ingested_at = NOW()
+WHERE EXCLUDED.window_end > candles_1m.window_end
+   OR (EXCLUDED.window_end = candles_1m.window_end AND EXCLUDED.trade_count >= candles_1m.trade_count);
 """
 
 UPSERT_VWAP_SQL = """
@@ -91,7 +97,9 @@ ON CONFLICT (product_id, window_start) DO UPDATE SET
     vwap = EXCLUDED.vwap,
     total_volume = EXCLUDED.total_volume,
     trade_count = EXCLUDED.trade_count,
-    ingested_at = NOW();
+    ingested_at = NOW()
+WHERE EXCLUDED.window_end > vwap_5m.window_end
+   OR (EXCLUDED.window_end = vwap_5m.window_end AND EXCLUDED.trade_count >= vwap_5m.trade_count);
 """
 
 UPSERT_ANOMALY_SQL = """
@@ -244,7 +252,7 @@ class PostgresSinkConsumer:
         self._period_errors = 0
         self._last_prune = time.monotonic()
         self._tracer = init_tracing("marketpulse-postgres-consumer")
-        self._last_batch_headers: list[Any] | None = None
+        self._batch_trace_headers: list[Any] = []
 
     def _ensure_connection(self) -> psycopg.Connection:
         if self._conn is None or self._conn.closed:
@@ -266,12 +274,11 @@ class PostgresSinkConsumer:
         self, msgs: list[Any]
     ) -> tuple[dict[str, dict[tuple[Any, ...], dict[str, Any]]], dict[tuple[str, int], int], dict[str, int]]:
         """Decode and deduplicate a Kafka batch per destination table."""
-        table_batches: dict[str, dict[tuple[Any, ...], dict[str, Any]]] = {
-            table: {} for table in TABLE_SQL
-        }
-        batch_offsets: dict[tuple[str, int], int] = {}
-        stats = {"consumed": 0, "errors": 0}
+        decoded_items: list[tuple[str, tuple[str, int], int, str, tuple[Any, ...], dict[str, Any], Any]] = []
+        poison_pills: list[tuple[str, tuple[str, int], int, Exception, Any]] = []
+        tombstones: list[tuple[tuple[str, int], int]] = []
 
+        # Stage 1: Decode entire batch before mutating metrics or offsets on TransientDecoderError.
         for msg in msgs:
             err = msg.error()
             if err is not None:
@@ -285,7 +292,7 @@ class PostgresSinkConsumer:
             raw_value = msg.value()
 
             if raw_value is None:
-                batch_offsets[tp_key] = next_offset
+                tombstones.append((tp_key, next_offset))
                 continue
 
             try:
@@ -294,25 +301,43 @@ class PostgresSinkConsumer:
             except TransientDecoderError:
                 raise
             except (SerializationError, ValueError, TypeError, KeyError, EOFError, struct.error) as exc:
-                stats["errors"] += 1
-                batch_offsets[tp_key] = next_offset
-                POSTGRES_DECODE_ERRORS.labels(topic=topic, error_type=type(exc).__name__).inc()
-                logger.exception(
-                    "Poison-pill message skipped | topic=%s | partition=%s | offset=%s",
-                    topic,
-                    msg.partition(),
-                    msg.offset(),
-                )
+                poison_pills.append((topic, tp_key, next_offset, exc, msg))
                 continue
 
-            stats["consumed"] += 1
-            batch_offsets[tp_key] = next_offset
-            POSTGRES_MESSAGES_CONSUMED.labels(topic=topic).inc()
             msg_headers = msg.headers() if hasattr(msg, "headers") else None
+            decoded_items.append((topic, tp_key, next_offset, table_name, pk, row, msg_headers))
+
+        table_batches: dict[str, dict[tuple[Any, ...], dict[str, Any]]] = {
+            table: {} for table in TABLE_SQL
+        }
+        batch_offsets: dict[tuple[str, int], int] = {}
+        stats = {"consumed": 0, "errors": 0}
+        batch_headers: list[Any] = []
+
+        for tp_key, next_offset in tombstones:
+            batch_offsets[tp_key] = max(batch_offsets.get(tp_key, -1), next_offset)
+
+        for topic, tp_key, next_offset, exc, msg in poison_pills:
+            stats["errors"] += 1
+            batch_offsets[tp_key] = max(batch_offsets.get(tp_key, -1), next_offset)
+            POSTGRES_DECODE_ERRORS.labels(topic=topic, error_type=type(exc).__name__).inc()
+            logger.exception(
+                "Poison-pill message skipped | topic=%s | partition=%s | offset=%s",
+                topic,
+                msg.partition(),
+                msg.offset(),
+                exc_info=exc,
+            )
+
+        for topic, tp_key, next_offset, table_name, pk, row, msg_headers in decoded_items:
+            stats["consumed"] += 1
+            batch_offsets[tp_key] = max(batch_offsets.get(tp_key, -1), next_offset)
+            POSTGRES_MESSAGES_CONSUMED.labels(topic=topic).inc()
             if msg_headers:
-                self._last_batch_headers = msg_headers
+                batch_headers.append(msg_headers)
             table_batches[table_name][pk] = row
 
+        self._batch_trace_headers = batch_headers
         return table_batches, batch_offsets, stats
 
     def flush_batch(
@@ -321,6 +346,7 @@ class PostgresSinkConsumer:
         """Upsert all tables for this batch in a single PostgreSQL transaction."""
         non_empty = {t: list(rows.values()) for t, rows in table_batches.items() if rows}
         if not non_empty:
+            self._batch_trace_headers = []
             return 0
 
         started = time.perf_counter()
@@ -329,7 +355,7 @@ class PostgresSinkConsumer:
         with start_linked_consumer_span(
             self._tracer,
             "postgres.upsert_batch",
-            msg_headers=self._last_batch_headers,
+            batch_headers=self._batch_trace_headers or None,
             attributes={"db.system": "postgresql", "db.tables": len(non_empty)},
         ):
             try:
@@ -347,7 +373,7 @@ class PostgresSinkConsumer:
                 except Exception:
                     pass
                 raise
-        self._last_batch_headers = None
+        self._batch_trace_headers = []
 
         POSTGRES_FLUSH_DURATION.observe(time.perf_counter() - started)
         return total_rows
@@ -444,13 +470,25 @@ class PostgresSinkConsumer:
                 self._maybe_log_summary(force=False)
                 continue
 
-            try:
-                table_batches, batch_offsets, stats = self.prepare_batch(msgs)
-            except TransientDecoderError as exc:
-                logger.warning("Transient decoder error; pausing before re-consuming batch: %s", exc)
-                if stop_event.wait(1.0):
+            decode_delay = 0.5
+            decoded = None
+            while not stop_event.is_set():
+                try:
+                    decoded = self.prepare_batch(msgs)
                     break
-                continue
+                except TransientDecoderError as exc:
+                    logger.warning(
+                        "Transient decoder error; retaining batch and retrying in %.1fs: %s",
+                        decode_delay,
+                        exc,
+                    )
+                    if stop_event.wait(decode_delay):
+                        break
+                    decode_delay = min(decode_delay * 2.0, 5.0)
+
+            if decoded is None:
+                break
+            table_batches, batch_offsets, stats = decoded
 
             rows_written = self._flush_with_retry(table_batches, stop_event)
             if rows_written is None:
@@ -550,6 +588,7 @@ def main() -> None:
         finally:
             consumer.close()
             processor.close()
+            shutdown_tracing()
             logger.info("Postgres sink consumer closed")
 
 

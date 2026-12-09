@@ -1,8 +1,11 @@
 import type {
+  AlertRuleCreate,
+  AlertRuleItem,
   AnomalyItem,
   CandleItem,
   HealthStatus,
   MarketSnapshot,
+  ProductConfigItem,
   TradeItem,
   VwapItem,
 } from "@/types/market";
@@ -13,12 +16,44 @@ export const API_BASE_URL =
 export const WS_BASE_URL =
   process.env.NEXT_PUBLIC_WS_URL || API_BASE_URL.replace(/^http/, "ws");
 
-async function fetchJson<T>(path: string): Promise<T> {
+export function priceDecimals(price: number | null | undefined): number {
+  if (price === null || price === undefined || !Number.isFinite(price) || price === 0) {
+    return 2;
+  }
+  const abs = Math.abs(price);
+  if (abs >= 100) return 2;
+  if (abs >= 1) return 4;
+  return 6;
+}
+
+export function formatMoney(v: number | null | undefined, forcedDigits?: number): string {
+  if (v === null || v === undefined || !Number.isFinite(v)) return "—";
+  const digits = forcedDigits ?? priceDecimals(v);
+  return new Intl.NumberFormat("en-US", {
+    style: "currency",
+    currency: "USD",
+    minimumFractionDigits: digits,
+    maximumFractionDigits: digits,
+  }).format(v);
+}
+
+async function fetchJson<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${API_BASE_URL}${path}`, {
     cache: "no-store",
+    ...init,
   });
   if (!res.ok) {
-    throw new Error(`API ${path} failed (${res.status})`);
+    let detail = `API ${path} failed (${res.status})`;
+    try {
+      const body = (await res.json()) as { detail?: string };
+      if (body?.detail) detail = body.detail;
+    } catch {
+      // ignore non-JSON error body
+    }
+    throw new Error(detail);
+  }
+  if (res.status === 204) {
+    return undefined as T;
   }
   return (await res.json()) as T;
 }
@@ -60,5 +95,52 @@ export async function fetchAnomalies(productId?: string, limit = 30): Promise<An
     ? `?product_id=${encodeURIComponent(productId)}&limit=${limit}`
     : `?limit=${limit}`;
   return fetchJson<AnomalyItem[]>(`/api/v1/anomalies${qs}`);
+}
+
+export async function fetchProductConfigs(): Promise<ProductConfigItem[]> {
+  return fetchJson<ProductConfigItem[]>("/api/v1/configs/products");
+}
+
+export async function updateProductConfig(
+  productId: string,
+  payload: { is_active?: boolean; whale_threshold_usd?: number },
+  apiKey?: string
+): Promise<ProductConfigItem> {
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (apiKey?.trim()) headers["X-API-Key"] = apiKey.trim();
+  return fetchJson<ProductConfigItem>(
+    `/api/v1/configs/products/${encodeURIComponent(productId)}`,
+    {
+      method: "PUT",
+      headers,
+      body: JSON.stringify(payload),
+    }
+  );
+}
+
+export async function fetchAlertRules(): Promise<AlertRuleItem[]> {
+  return fetchJson<AlertRuleItem[]>("/api/v1/configs/alerts");
+}
+
+export async function createAlertRule(
+  payload: AlertRuleCreate,
+  apiKey?: string
+): Promise<AlertRuleItem> {
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (apiKey?.trim()) headers["X-API-Key"] = apiKey.trim();
+  return fetchJson<AlertRuleItem>("/api/v1/configs/alerts", {
+    method: "POST",
+    headers,
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function deleteAlertRule(ruleId: number, apiKey?: string): Promise<void> {
+  const headers: Record<string, string> = {};
+  if (apiKey?.trim()) headers["X-API-Key"] = apiKey.trim();
+  return fetchJson<void>(`/api/v1/configs/alerts/${ruleId}`, {
+    method: "DELETE",
+    headers,
+  });
 }
 

@@ -12,14 +12,22 @@ from pyspark.sql.functions import (
 )
 
 
+from pipeline_config import layer_table
+
+
 @dp.materialized_view(
-    name="gold.anomaly_analysis",
-    table_properties={"quality": "gold"}
+    name=layer_table("gold", "anomaly_analysis"),
+    table_properties={
+        "quality": "gold",
+        "delta.autoOptimize.optimizeWrite": "true",
+        "delta.autoOptimize.autoCompact": "true",
+    },
+    cluster_by=["product_id", "window_start"],
 )
 def anomaly_analysis():
 
     # 1. Read clean anomalies from Silver
-    anomalies = spark.read.table("silver.anomalies")
+    anomalies = spark.read.table(layer_table("silver", "anomalies"))
 
     # 2. Aggregate anomalies by 1-hour window, product, and anomaly type
     return (

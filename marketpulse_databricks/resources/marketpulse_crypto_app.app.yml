@@ -7,6 +7,6 @@ resources:
       resources:
         - name: "sql-warehouse"
           sql_warehouse:
-            id: "c45421db6f944f52"
+            id: ${var.warehouse_id}
             permission: "CAN_USE"
 

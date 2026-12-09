@@ -2,6 +2,7 @@ from pyspark import pipelines as dp
 from pyspark.sql.functions import col, current_timestamp
 
 from avro_utils import decode_confluent_avro
+from pipeline_config import layer_table
 
 # Fallback Avro schema matching schemas/candles_1m.avsc
 CANDLES_AVRO_SCHEMA = """{
@@ -23,7 +24,7 @@ CANDLES_AVRO_SCHEMA = """{
 
 
 @dp.table(
-    name="silver.candles",
+    name=layer_table("silver", "candles"),
     table_properties={
         "quality": "silver",
         "delta.autoOptimize.optimizeWrite": "true",
@@ -40,7 +41,7 @@ CANDLES_AVRO_SCHEMA = """{
 def candles():
 
     # 1. Read raw streaming table from Bronze
-    raw_candles = spark.readStream.table("bronze.candles_1m")
+    raw_candles = spark.readStream.table(layer_table("bronze", "candles_1m"))
 
     # 2. Decode Confluent Avro wire payload
     deserialized = decode_confluent_avro(

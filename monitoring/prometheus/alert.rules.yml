@@ -1,0 +1,53 @@
+groups:
+  - name: marketpulse-streaming
+    rules:
+      - alert: CoinbaseWebSocketDisconnected
+        expr: marketpulse_ws_connected == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Coinbase WebSocket disconnected"
+          description: "marketpulse_ws_connected has been 0 for over 1 minute."
+
+      - alert: MarketFeedStale
+        expr: (time() - marketpulse_last_message_timestamp_seconds) > 30
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Coinbase market feed stale"
+          description: "No WebSocket frames received for > 30 seconds."
+
+      - alert: KafkaDeliveryFailures
+        expr: rate(marketpulse_kafka_delivery_errors_total[5m]) > 0 or rate(marketpulse_kafka_publish_errors_total[5m]) > 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Kafka producer publish/delivery errors detected"
+
+      - alert: RedisConsumerDown
+        expr: marketpulse_redis_consumer_up == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Redis market state consumer is down"
+
+      - alert: PostgresConsumerDown
+        expr: marketpulse_postgres_consumer_up == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Postgres sink consumer is down"
+
+      - alert: BackendHigh5xxRate
+        expr: sum(rate(marketpulse_api_requests_total{status_code=~"5.."}[5m])) > 0.1
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "FastAPI backend returning elevated 5xx responses"
+

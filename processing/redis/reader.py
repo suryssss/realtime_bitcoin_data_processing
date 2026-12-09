@@ -47,6 +47,29 @@ class MarketStateReader:
                 snapshot[section] = None
         return snapshot
 
+    def get_cdc_state(self, product_id: str) -> dict[str, Any]:
+        """Fetch CDC-synced product config, alert rules, and latest triggered alert from Redis."""
+        pid = product_id.strip().upper()
+        pipe = self._client.pipeline(transaction=False)
+        pipe.hgetall(f"config:product:{pid}")
+        pipe.hgetall(f"config:alerts:{pid}")
+        pipe.hgetall(f"market:{pid}:alert:latest")
+        prod_cfg, alerts_raw, latest_alert = pipe.execute()
+
+        rules: list[dict[str, Any]] = []
+        if alerts_raw and alerts_raw.get("rules_json"):
+            try:
+                rules = json.loads(alerts_raw["rules_json"])
+            except json.JSONDecodeError:
+                rules = []
+
+        return {
+            "product_id": pid,
+            "product_config": prod_cfg or None,
+            "alert_rules": rules,
+            "latest_alert": latest_alert or None,
+        }
+
     def close(self) -> None:
         if self._owns_client:
             self._client.close()

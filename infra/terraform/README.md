@@ -7,9 +7,10 @@ Manages Confluent Cloud Kafka topics, Schema Registry `FULL` compatibility subje
 ```powershell
 cd infra/terraform
 Copy-Item terraform.tfvars.example terraform.tfvars
-# Fill in your actual Confluent Cloud & Databricks values in terraform.tfvars
+Copy-Item backend.hcl.example backend.hcl
+# Fill in your actual Confluent Cloud, Databricks, and S3 remote-state values
 
-terraform init
+terraform init -backend-config=backend.hcl
 terraform plan
 terraform apply
 ```

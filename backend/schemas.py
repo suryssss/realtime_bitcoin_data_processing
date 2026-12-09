@@ -1,7 +1,7 @@
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 
 class HealthResponse(BaseModel):
@@ -73,7 +73,13 @@ class ProductConfigItem(BaseModel):
 
 class ProductConfigUpdate(BaseModel):
     is_active: bool | None = None
-    whale_threshold_usd: float | None = None
+    whale_threshold_usd: float | None = Field(default=None, gt=0, allow_inf_nan=False)
+
+    @model_validator(mode="after")
+    def require_at_least_one_field(self) -> "ProductConfigUpdate":
+        if self.is_active is None and self.whale_threshold_usd is None:
+            raise ValueError("Provide at least one of 'is_active' or 'whale_threshold_usd'")
+        return self
 
 
 class AlertRuleItem(BaseModel):
@@ -86,8 +92,22 @@ class AlertRuleItem(BaseModel):
 
 
 class AlertRuleCreate(BaseModel):
-    product_id: str
-    condition_type: str
-    threshold: float
+    product_id: str = Field(min_length=1, max_length=32)
+    condition_type: Literal["PRICE_ABOVE", "PRICE_BELOW", "TRADE_VALUE_ABOVE"]
+    threshold: float = Field(gt=0, allow_inf_nan=False)
     enabled: bool = True
+
+    @field_validator("condition_type", mode="before")
+    @classmethod
+    def normalize_condition_type(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            return value.strip().upper()
+        return value
+
+
+class LiveCdcStateResponse(BaseModel):
+    product_id: str
+    product_config: dict[str, Any] | None = None
+    alert_rules: list[dict[str, Any]] = Field(default_factory=list)
+    latest_alert: dict[str, Any] | None = None
 

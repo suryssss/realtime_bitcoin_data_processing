@@ -5,6 +5,7 @@ services:
       dockerfile: Dockerfile
     container_name: marketpulse-ingestion
     restart: unless-stopped
+    mem_limit: 512m
     env_file:
       - .env
     environment:
@@ -12,7 +13,7 @@ services:
       - INGESTION_METRICS_PORT=8000
       - OTEL_EXPORTER_OTLP_ENDPOINT=http://tempo:4317
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS http://localhost:8000/metrics >/dev/null || exit 1"]
       interval: 15s
@@ -26,16 +27,20 @@ services:
         max-file: "3"
 
   redis:
-    image: redis:7-alpine
+    image: redis:7.4-alpine
     container_name: marketpulse-redis
     restart: unless-stopped
+    mem_limit: 512m
     ports:
       - "127.0.0.1:6379:6379"
     volumes:
       - redis_data:/data
-    command: redis-server --appendonly yes
+    command: >
+      sh -c 'if [ -n "$$REDIS_PASSWORD" ]; then exec redis-server --appendonly yes --requirepass "$$REDIS_PASSWORD"; else exec redis-server --appendonly yes; fi'
+    environment:
+      - REDIS_PASSWORD=${REDIS_PASSWORD:-}
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ["CMD-SHELL", "if [ -n \"$$REDIS_PASSWORD\" ]; then redis-cli -a \"$$REDIS_PASSWORD\" ping; else redis-cli ping; fi"]
       interval: 10s
       timeout: 3s
       retries: 5
@@ -52,15 +57,18 @@ services:
     container_name: marketpulse-redis-consumer
     command: ["python", "-m", "processing.redis.consumer"]
     restart: unless-stopped
+    mem_limit: 512m
     env_file:
       - .env
     environment:
       - REDIS_HOST=redis
       - REDIS_PORT=6379
+      - REDIS_PASSWORD=${REDIS_PASSWORD:-}
       - REDIS_METRICS_PORT=8001
+      - ENABLE_CDC_CONSUMER=${ENABLE_CDC_CONSUMER:-false}
       - OTEL_EXPORTER_OTLP_ENDPOINT=http://tempo:4317
     ports:
-      - "8001:8001"
+      - "127.0.0.1:8001:8001"
     depends_on:
       redis:
         condition: service_healthy
@@ -77,11 +85,13 @@ services:
         max-file: "3"
 
   redis-exporter:
-    image: oliver006/redis_exporter:latest
+    image: oliver006/redis_exporter:v1.66.0
     container_name: marketpulse-redis-exporter
     restart: unless-stopped
+    mem_limit: 128m
     environment:
       - REDIS_ADDR=redis://redis:6379
+      - REDIS_PASSWORD=${REDIS_PASSWORD:-}
     depends_on:
       redis:
         condition: service_healthy
@@ -90,6 +100,7 @@ services:
     image: postgres:16-alpine
     container_name: marketpulse-postgres-cdc
     restart: unless-stopped
+    mem_limit: 512m
     environment:
       - POSTGRES_DB=${CDC_POSTGRES_DB:-marketpulse_cdc}
       - POSTGRES_USER=${CDC_POSTGRES_USER:-marketpulse}
@@ -118,13 +129,14 @@ services:
     container_name: marketpulse-postgres-consumer
     command: ["python", "-m", "processing.postgres.consumer"]
     restart: unless-stopped
+    mem_limit: 512m
     env_file:
       - .env
     environment:
       - POSTGRES_METRICS_PORT=8002
       - OTEL_EXPORTER_OTLP_ENDPOINT=http://tempo:4317
     ports:
-      - "8002:8002"
+      - "127.0.0.1:8002:8002"
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS http://localhost:8002/metrics >/dev/null || exit 1"]
       interval: 15s
@@ -143,16 +155,19 @@ services:
       dockerfile: backend/Dockerfile
     container_name: marketpulse-backend
     restart: unless-stopped
+    mem_limit: 512m
     env_file:
       - .env
     environment:
       - REDIS_HOST=redis
       - REDIS_PORT=6379
+      - REDIS_PASSWORD=${REDIS_PASSWORD:-}
       - CDC_POSTGRES_HOST=postgres-cdc
       - CDC_POSTGRES_PORT=5432
+      - BACKEND_ADMIN_API_KEY=${BACKEND_ADMIN_API_KEY:-}
       - OTEL_EXPORTER_OTLP_ENDPOINT=http://tempo:4317
     ports:
-      - "8080:8080"
+      - "${BIND_HOST:-127.0.0.1}:8080:8080"
     depends_on:
       redis:
         condition: service_healthy
@@ -177,8 +192,9 @@ services:
         - NEXT_PUBLIC_WS_URL=${NEXT_PUBLIC_WS_URL:-ws://localhost:8080}
     container_name: marketpulse-frontend
     restart: unless-stopped
+    mem_limit: 512m
     ports:
-      - "3001:3001"
+      - "${BIND_HOST:-127.0.0.1}:3001:3001"
     depends_on:
       - backend
     logging:
@@ -188,17 +204,20 @@ services:
         max-file: "3"
 
   prometheus:
-    image: prom/prometheus:latest
+    image: prom/prometheus:v2.55.1
     container_name: marketpulse-prometheus
     restart: unless-stopped
+    mem_limit: 512m
     ports:
-      - "9090:9090"
+      - "127.0.0.1:9090:9090"
     volumes:
       - ./monitoring/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./monitoring/prometheus/alert.rules.yml:/etc/prometheus/alert.rules.yml:ro
       - prometheus_data:/prometheus
     command:
       - "--config.file=/etc/prometheus/prometheus.yml"
       - "--storage.tsdb.path=/prometheus"
+      - "--storage.tsdb.retention.time=7d"
     depends_on:
       - marketpulse-ingestion
       - marketpulse-redis-consumer
@@ -207,11 +226,12 @@ services:
       - redis-exporter
 
   grafana:
-    image: grafana/grafana:latest
+    image: grafana/grafana:11.3.0
     container_name: marketpulse-grafana
     restart: unless-stopped
+    mem_limit: 512m
     ports:
-      - "3000:3000"
+      - "127.0.0.1:3000:3000"
     environment:
       - GF_SECURITY_ADMIN_USER=${GRAFANA_ADMIN_USER:-admin}
       - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_ADMIN_PASSWORD:-admin}
@@ -224,13 +244,14 @@ services:
       - tempo
 
   tempo:
-    image: grafana/tempo:latest
+    image: grafana/tempo:2.6.1
     container_name: marketpulse-tempo
     restart: unless-stopped
+    mem_limit: 512m
     command: ["-config.file=/etc/tempo.yaml"]
     ports:
-      - "3200:3200"
-      - "4317:4317"
+      - "127.0.0.1:3200:3200"
+      - "127.0.0.1:4317:4317"
     volumes:
       - ./monitoring/tempo/tempo.yaml:/etc/tempo.yaml:ro
       - tempo_data:/var/tempo
@@ -245,8 +266,9 @@ services:
     container_name: marketpulse-debezium
     profiles: ["cdc"]
     restart: unless-stopped
+    mem_limit: 1g
     ports:
-      - "8083:8083"
+      - "127.0.0.1:8083:8083"
     env_file:
       - .env
     environment:

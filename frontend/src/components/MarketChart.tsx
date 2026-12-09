@@ -13,6 +13,7 @@ import {
   type UTCTimestamp,
 } from "lightweight-charts";
 import { CandlestickChart, TrendingUp } from "lucide-react";
+import { formatMoney, priceDecimals } from "@/lib/api";
 import type { CandleItem, MarketSnapshot, TradeItem, VwapItem } from "@/types/market";
 
 interface MarketChartProps {
@@ -42,18 +43,19 @@ const PRODUCT_NAMES: Record<string, string> = {
   "SOL-USD": "Solana",
 };
 
+const MAX_LIVE_POINTS = 3000;
+
 function toUtcSec(ts: string): UTCTimestamp {
   return Math.floor(new Date(ts).getTime() / 1000) as UTCTimestamp;
 }
 
-function formatMoney(v: number | null | undefined, digits = 2): string {
-  if (v === null || v === undefined || !Number.isFinite(v)) return "—";
-  return new Intl.NumberFormat("en-US", {
-    style: "currency",
-    currency: "USD",
-    minimumFractionDigits: digits,
-    maximumFractionDigits: digits,
-  }).format(v);
+function appendBoundedLivePoint(store: Map<number, number>, timeSec: number, price: number): void {
+  store.set(timeSec, price);
+  while (store.size > MAX_LIVE_POINTS) {
+    const oldestKey = store.keys().next().value;
+    if (oldestKey === undefined) break;
+    store.delete(oldestKey);
+  }
 }
 
 function resampleCandles(candles: CandleItem[], bucketMinutes: number): CandleItem[] {
@@ -120,13 +122,15 @@ export default function MarketChart({
   const areaSeriesRef = useRef<ISeriesApi<"Area"> | null>(null);
   const livePointsRef = useRef<Map<number, number>>(new Map());
   const lastProductRef = useRef<string>(productId);
+  const initialFitDoneRef = useRef<string>("");
+
+  if (lastProductRef.current !== productId) {
+    livePointsRef.current.clear();
+    lastProductRef.current = productId;
+  }
 
   useEffect(() => {
-    if (lastProductRef.current !== productId) {
-      livePointsRef.current.clear();
-      lastProductRef.current = productId;
-      setHoverInfo(null);
-    }
+    setHoverInfo(null);
   }, [productId]);
 
   const resampledCandles = useMemo(() => {
@@ -157,12 +161,12 @@ export default function MarketChart({
     : vwap.at(-1)?.vwap ?? null;
 
   const effectiveStyle: ChartStyle = timeframe === "LIVE" ? "area" : chartStyle;
+  const decimals = priceDecimals(livePrice);
 
   useEffect(() => {
     const container = containerRef.current;
     if (!container) return;
 
-    const accentColor = isPositive ? "#00c087" : "#ff3b30";
     const chart = createChart(container, {
       layout: {
         background: { type: ColorType.Solid, color: "#131722" },
@@ -212,8 +216,8 @@ export default function MarketChart({
       areaSeriesRef.current = null;
     } else {
       const areaSeries = chart.addAreaSeries({
-        lineColor: accentColor,
-        topColor: isPositive ? "rgba(0, 192, 135, 0.28)" : "rgba(255, 59, 48, 0.28)",
+        lineColor: "#00c087",
+        topColor: "rgba(0, 192, 135, 0.28)",
         bottomColor: "rgba(19, 23, 34, 0.0)",
         lineWidth: 2,
         crosshairMarkerRadius: 5,
@@ -235,6 +239,7 @@ export default function MarketChart({
     });
     vwapSeriesRef.current = vwapSeries;
     chartRef.current = chart;
+    initialFitDoneRef.current = "";
 
     chart.subscribeCrosshairMove((param) => {
       if (!param.time || !param.seriesData) {
@@ -288,7 +293,32 @@ export default function MarketChart({
       vwapSeriesRef.current = null;
       areaSeriesRef.current = null;
     };
-  }, [effectiveStyle, timeframe, isPositive, showVwap]);
+    // Only recreate the chart instance when series type or time scale mode changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [effectiveStyle, timeframe]);
+
+  useEffect(() => {
+    if (!areaSeriesRef.current) return;
+    areaSeriesRef.current.applyOptions({
+      lineColor: isPositive ? "#00c087" : "#ff3b30",
+      topColor: isPositive ? "rgba(0, 192, 135, 0.28)" : "rgba(255, 59, 48, 0.28)",
+    });
+  }, [isPositive, effectiveStyle]);
+
+  useEffect(() => {
+    const minMove = Number((10 ** -decimals).toFixed(decimals));
+    const priceFormat = { type: "price" as const, precision: decimals, minMove };
+    areaSeriesRef.current?.applyOptions({ priceFormat });
+    candleSeriesRef.current?.applyOptions({ priceFormat });
+    vwapSeriesRef.current?.applyOptions({ priceFormat });
+  }, [decimals, effectiveStyle]);
+
+  useEffect(() => {
+    vwapSeriesRef.current?.applyOptions({
+      visible: showVwap,
+      lastValueVisible: showVwap,
+    });
+  }, [showVwap, effectiveStyle]);
 
   useEffect(() => {
     if (timeframe === "LIVE") {
@@ -297,13 +327,13 @@ export default function MarketChart({
       for (const t of trades) {
         const sec = toUtcSec(t.trade_time) as number;
         if (Number.isFinite(sec) && Number.isFinite(t.price)) {
-          livePointsRef.current.set(sec, t.price);
+          appendBoundedLivePoint(livePointsRef.current, sec, t.price);
         }
       }
       for (const c of candles) {
         const sec = toUtcSec(c.window_end) as number;
         if (Number.isFinite(sec) && Number.isFinite(c.close_price) && !livePointsRef.current.has(sec)) {
-          livePointsRef.current.set(sec, c.close_price);
+          appendBoundedLivePoint(livePointsRef.current, sec, c.close_price);
         }
       }
 
@@ -311,9 +341,7 @@ export default function MarketChart({
         .sort((a, b) => a[0] - b[0])
         .map(([time, value]) => ({ time: time as UTCTimestamp, value }));
 
-      if (linePoints.length > 0) {
-        areaSeriesRef.current.setData(linePoints);
-      }
+      areaSeriesRef.current.setData(linePoints);
     } else if (effectiveStyle === "candles") {
       if (!candleSeriesRef.current || !volumeSeriesRef.current) return;
       const candlePoints: CandlestickData[] = dedupeAndSortByTime(
@@ -355,7 +383,11 @@ export default function MarketChart({
       vwapSeriesRef.current.setData(vwapPoints);
     }
 
-    chartRef.current?.timeScale().fitContent();
+    const fitKey = `${productId}:${timeframe}:${effectiveStyle}`;
+    if (initialFitDoneRef.current !== fitKey && (candles.length > 0 || trades.length > 0)) {
+      chartRef.current?.timeScale().fitContent();
+      initialFitDoneRef.current = fitKey;
+    }
   }, [candles, resampledCandles, vwap, trades, productId, timeframe, effectiveStyle]);
 
   useEffect(() => {
@@ -369,7 +401,7 @@ export default function MarketChart({
           ? toUtcSec(tick.trade_time)
           : (Math.floor(Number(tick._event_timestamp || Date.now()) / 1000) as UTCTimestamp);
         if (Number.isFinite(price) && Number.isFinite(rawTime)) {
-          livePointsRef.current.set(rawTime as number, price);
+          appendBoundedLivePoint(livePointsRef.current, rawTime as number, price);
           try {
             areaSeriesRef.current?.update({ time: rawTime, value: price });
           } catch {
@@ -448,7 +480,7 @@ export default function MarketChart({
                 }`}
               >
                 {isPositive ? "▲ +" : "▼ "}
-                {formatMoney(Math.abs(priceDelta))} ({isPositive ? "+" : ""}
+                {formatMoney(Math.abs(priceDelta), decimals)} ({isPositive ? "+" : ""}
                 {priceDeltaPct.toFixed(2)}%)
               </span>
             )}

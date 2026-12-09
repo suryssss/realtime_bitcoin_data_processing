@@ -67,11 +67,11 @@ jobs:
           echo "Deploying bundle to target: $TARGET"
           databricks bundle deploy --target "$TARGET"
 
-      # 6. Run the Lakeflow ETL Pipeline
-      - name: Run Lakeflow Pipeline
-        if: ${{ github.event_name == 'push' || github.event.inputs.run_pipeline == true }}
+      # 6. Trigger the continuous Lakeflow ETL Pipeline non-blockingly when requested
+      - name: Trigger Lakeflow Pipeline
+        if: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.run_pipeline == true }}
         run: |
           TARGET="${{ github.event.inputs.target || 'dev' }}"
           echo "Triggering Lakeflow Pipeline on target: $TARGET"
-          databricks bundle run marketpulse_databricks_etl --target "$TARGET"
+          databricks bundle run marketpulse_databricks_etl --target "$TARGET" --no-wait
 

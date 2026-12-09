@@ -15,9 +15,22 @@ artifacts:
 # Variable declarations. These variables are assigned in the dev/prod targets below.
 variables:
   catalog:
-    description: The catalog to use
+    description: The Unity Catalog name to use
+    default: marketpulse
   schema:
-    description: The schema to use
+    description: The target schema name/prefix to use
+  bronze_schema:
+    description: Target schema for Bronze streaming tables
+    default: bronze
+  silver_schema:
+    description: Target schema for Silver cleaned tables
+    default: silver
+  gold_schema:
+    description: Target schema for Gold analytical views
+    default: gold
+  warehouse_id:
+    description: Databricks SQL Warehouse ID for the Streamlit dashboard app
+    default: c45421db6f944f52
 
 targets:
   dev:
@@ -31,15 +44,17 @@ targets:
     variables:
       catalog: marketpulse
       schema: ${workspace.current_user.short_name}
+      bronze_schema: ${workspace.current_user.short_name}_bronze
+      silver_schema: ${workspace.current_user.short_name}_silver
+      gold_schema: ${workspace.current_user.short_name}_gold
   prod:
     mode: production
     workspace:
       host: https://dbc-4cc5c7f9-4515.cloud.databricks.com?w=7474652040324951
-      # We explicitly deploy to /Workspace/Users/surya.rithwik2005@gmail.com to make sure we only have a single copy.
-      root_path: /Workspace/Users/surya.rithwik2005@gmail.com/.bundle/${bundle.name}/${bundle.target}
+      root_path: /Workspace/Users/${workspace.current_user.userName}/.bundle/${bundle.name}/${bundle.target}
     variables:
       catalog: marketpulse
       schema: prod
-    permissions:
-      - user_name: surya.rithwik2005@gmail.com
-        level: CAN_MANAGE
+      bronze_schema: bronze
+      silver_schema: silver
+      gold_schema: gold

@@ -1,7 +1,8 @@
 from pyspark import pipelines as dp
-from pyspark.sql.functions import col, current_timestamp, to_timestamp
+from pyspark.sql.functions import col, current_timestamp, expr
 
 from avro_utils import decode_confluent_avro
+from pipeline_config import layer_table
 
 # Fallback Avro schema matching schemas/trades_anomalies.avsc
 ANOMALIES_AVRO_SCHEMA = """{
@@ -22,7 +23,7 @@ ANOMALIES_AVRO_SCHEMA = """{
 
 
 @dp.table(
-    name="silver.anomalies",
+    name=layer_table("silver", "anomalies"),
     table_properties={
         "quality": "silver",
         "delta.autoOptimize.optimizeWrite": "true",
@@ -41,7 +42,7 @@ ANOMALIES_AVRO_SCHEMA = """{
 def anomalies():
 
     # 1. Read raw streaming table from Bronze
-    raw_anomalies = spark.readStream.table("bronze.trades_anomalies")
+    raw_anomalies = spark.readStream.table(layer_table("bronze", "trades_anomalies"))
 
     # 2. Decode Confluent Avro wire payload
     deserialized = decode_confluent_avro(
@@ -56,7 +57,7 @@ def anomalies():
     typed_anomalies = deserialized.select(
         col("anomaly.trade_id").cast("string").alias("trade_id"),
         col("anomaly.product_id").cast("string").alias("product_id"),
-        to_timestamp(col("anomaly.trade_time")).alias("trade_time"),
+        expr("try_to_timestamp(anomaly.trade_time)").alias("trade_time"),
         col("anomaly.price").alias("price"),
         col("anomaly.quantity").alias("quantity"),
         col("anomaly.trade_value").alias("trade_value"),

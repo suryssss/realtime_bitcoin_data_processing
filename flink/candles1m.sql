@@ -1,7 +1,5 @@
--- Computes 1-minute OHLCV candlesticks from trades.raw using Flink Window TVF.
--- Note: ingestion/event_parser.py sorts snapshot batches chronologically so
--- FIRST_VALUE / LAST_VALUE align with ascending trade_time per product partition.
-INSERT INTO `candles.1m`
+-- Computes 1-minute OHLCV candlesticks from deduplicated, watermarked trades_valid_time.
+INSERT INTO `marketpulse`.`market_pulse`.`candles.1m`
 SELECT
     product_id,
     window_start,
@@ -14,7 +12,7 @@ SELECT
     COUNT(*) AS trade_count
 FROM TABLE(
     TUMBLE(
-        TABLE `trades.raw`,
+        TABLE `marketpulse`.`market_pulse`.`trades_valid_time`,
         DESCRIPTOR(event_time_ms),
         INTERVAL '1' MINUTE
     )

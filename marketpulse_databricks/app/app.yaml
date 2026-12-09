@@ -6,6 +6,12 @@ command: [
 env:
   - name: DATABRICKS_CATALOG
     value: "marketpulse"
+  - name: DATABRICKS_SILVER_SCHEMA
+    value: "silver"
+  - name: DATABRICKS_GOLD_SCHEMA
+    value: "gold"
   - name: DATABRICKS_HTTP_PATH
     value: "/sql/1.0/warehouses/c45421db6f944f52"
+  - name: PRODUCTS
+    value: "BTC-USD,ETH-USD,SOL-USD"
 

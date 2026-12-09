@@ -1,7 +1,8 @@
 from pyspark import pipelines as dp
-from pyspark.sql.functions import col, current_timestamp, to_timestamp
+from pyspark.sql.functions import col, current_timestamp, expr
 
 from avro_utils import decode_confluent_avro
+from pipeline_config import layer_table
 
 # Fallback Avro schema matching schemas/trade.avsc
 TRADE_AVRO_SCHEMA = """{
@@ -21,7 +22,7 @@ TRADE_AVRO_SCHEMA = """{
 
 
 @dp.table(
-    name="silver.trades",
+    name=layer_table("silver", "trades"),
     table_properties={
         "quality": "silver",
         "delta.autoOptimize.optimizeWrite": "true",
@@ -39,7 +40,7 @@ TRADE_AVRO_SCHEMA = """{
 def trades():
 
     # 1. Read raw streaming table from Bronze
-    raw_trades = spark.readStream.table("bronze.trades_raw")
+    raw_trades = spark.readStream.table(layer_table("bronze", "trades_raw"))
 
     # 2. Decode Confluent Avro wire payload (Schema Registry if configured, else 5-byte strip fallback)
     deserialized = decode_confluent_avro(
@@ -50,14 +51,14 @@ def trades():
         dbutils_obj=dbutils,
     )
 
-    # 3. Project, cast types matching Flink decimal precision, and preserve lineage metadata
+    # 3. Project, cast types safely (try_cast avoids ANSI abort), and preserve lineage metadata
     typed_trades = deserialized.select(
         col("trade.trade_id").cast("string").alias("trade_id"),
         col("trade.product_id").cast("string").alias("product_id"),
-        col("trade.price").cast("decimal(20, 8)").alias("price"),
-        col("trade.quantity").cast("decimal(20, 12)").alias("quantity"),
+        expr("try_cast(trade.price as decimal(20, 8))").alias("price"),
+        expr("try_cast(trade.quantity as decimal(20, 12))").alias("quantity"),
         col("trade.side").cast("string").alias("side"),
-        to_timestamp(col("trade.trade_time")).alias("trade_time"),
+        expr("try_to_timestamp(trade.trade_time)").alias("trade_time"),
         col("trade.exchange").cast("string").alias("exchange"),
         # Metadata / Lineage columns for auditability
         col("topic").alias("kafka_topic"),

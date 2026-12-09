@@ -1,11 +1,11 @@
-# MarketPulse Lite — Real-Time Crypto Data Engineering Platform
+# MarketPulse — Real-Time Crypto Streaming & Lakehouse Platform
 
 [![Platform](https://img.shields.io/badge/Platform-Databricks%20%7C%20Confluent%20Cloud-blue?style=for-the-badge&logo=databricks)](https://databricks.com)
-[![Stream Processing](https://img.shields.io/badge/Streaming-Spark%20Structured%20Streaming%20%7C%20Flink-orange?style=for-the-badge&logo=apachespark)](https://spark.apache.org)
-[![Storage](https://img.shields.io/badge/Storage-Delta%20Lake%20%7C%20Unity%20Catalog-green?style=for-the-badge&logo=delta)](https://delta.io)
+[![Stream Processing](https://img.shields.io/badge/Streaming-Flink%20%7C%20Spark%20Structured%20Streaming-orange?style=for-the-badge&logo=apachespark)](https://spark.apache.org)
+[![Serving](https://img.shields.io/badge/Serving-FastAPI%20%7C%20Next.js%20%7C%20Redis%20%7C%20Neon-green?style=for-the-badge&logo=fastapi)](https://fastapi.tiangolo.com)
 [![Serialization](https://img.shields.io/badge/Serialization-Apache%20Avro%20%7C%20Schema%20Registry-red?style=for-the-badge&logo=apachekafka)](https://avro.apache.org)
 
-An end-to-end, production-grade real-time market data streaming platform that ingests live cryptocurrency trades from the **Coinbase WebSocket feed**, serializes events using **Apache Avro** with **Confluent Schema Registry**, processes derived streams via **Apache Flink**, and orchestrates a full **Medallion Lakehouse Architecture** on **Databricks Lakeflow Declarative Pipelines (Delta Live Tables)** with **Unity Catalog** and **AI/BI Dashboards**.
+An end-to-end real-time cryptocurrency market data platform ingesting live trades from the **Coinbase Advanced Trade WebSocket**, serializing events with **Apache Avro** and **Confluent Schema Registry**, computing windowed aggregations via **Apache Flink SQL**, serving sub-second snapshots and charts through **Redis**, **Neon PostgreSQL**, **FastAPI**, and **Next.js**, propagating runtime operational configurations via **Debezium CDC**, and orchestrating a **Medallion Lakehouse** on **Databricks Lakeflow Declarative Pipelines (Unity Catalog)** with **Streamlit/Plotly** and **AI/BI Dashboards**.
 
 ---
 
@@ -13,329 +13,143 @@ An end-to-end, production-grade real-time market data streaming platform that in
 
 ```mermaid
 flowchart TD
-    subgraph DataSources ["External Market Data"]
-        CB["Coinbase Advanced Trade WebSocket<br/><code>wss://advanced-trade-ws.coinbase.com</code><br/>(Channel: market_trades)"]
+    CB["Coinbase Advanced Trade WS<br/>market_trades + heartbeats"] --> ING["Python Ingestion Engine<br/>(Decimal Validation + Avro + OTel)"]
+    ING -->|Avro + W3C traceparent| T1["Kafka: trades.raw"]
+
+    T1 --> FLK["Confluent Apache Flink SQL<br/>1m OHLCV · 5m VWAP · Whale Anomalies"]
+    FLK --> T2["Kafka: candles.1m"]
+    FLK --> T3["Kafka: vwap.5m"]
+    FLK --> T4["Kafka: trades_anomalies_sink"]
+
+    subgraph Serving ["Low-Latency Serving & Terminal"]
+        T1 & T2 & T3 & T4 --> RC["Redis State Consumer<br/>(fastavro + Lua Timestamp Guard)"]
+        T2 & T3 & T4 --> PC["Postgres Sink Consumer<br/>(Batched Idempotent Upserts)"]
+        RC --> REDIS[("Redis Hashes")]
+        PC --> NEON[("Neon PostgreSQL")]
+        REDIS & NEON --> API["FastAPI Backend<br/>(REST + Shared WS Broadcast Hub)"]
+        API --> UI["Next.js 15 Trading Terminal<br/>(Lightweight Charts + Live Rules)"]
     end
 
-    subgraph Ingestion ["Python Ingestion Engine"]
-        WS["Async WebSocket Client<br/>• Exponential Backoff<br/>• Reconnection Handling"]
-        VAL["Trade Validator<br/>• Decimal Precision<br/>• ISO 8601 UTC Normalization<br/>• Schema Enforcement"]
-        PROD["Kafka Avro Producer<br/>• Confluent Wire Format<br/>• Schema Registry Client"]
-        WS --> VAL --> PROD
+    subgraph CDC ["Operational CDC Plane"]
+        UI --> API
+        API --> PCDC[("postgres-cdc<br/>wal_level=logical")]
+        PCDC --> DEB["Debezium Connect"]
+        DEB --> TCDC["Kafka: cdc.marketpulse.*"]
+        TCDC --> RC
     end
 
-    subgraph Kafka ["Confluent Cloud (Apache Kafka)"]
-        T1["<code>trades.raw</code><br/>(3 Partitions · Avro)"]
-        T2["<code>candles.1m</code><br/>(1-Min OHLCV)"]
-        T3["<code>vwap.5m</code><br/>(5-Min VWAP)"]
-        T4["<code>trades.anomalies</code><br/>(Whale / Spike Alerts)"]
+    subgraph Lakehouse ["Databricks Lakeflow Medallion"]
+        T1 & T2 & T3 & T4 --> BRZ["Bronze Streaming Tables"]
+        BRZ --> SLV["Silver Cleaned & Watermark-Deduped"]
+        SLV --> GLD["Gold Materialized Views"]
+        GLD --> DBAPP["Databricks Streamlit App & AI/BI SQL"]
     end
-
-    subgraph Flink ["Stream Processing Layer"]
-        FLK["Apache Flink Streaming Engine<br/>• Tumbling Windows (1m OHLCV)<br/>• Tumbling Windows (5m VWAP)<br/>• Anomaly Detection Logic"]
-    end
-
-    subgraph Databricks ["Databricks Lakeflow Declarative Pipelines (Unity Catalog)"]
-        subgraph Bronze ["Bronze Layer (Streaming Tables)"]
-            B1["marketpulse.bronze.trades_raw"]
-            B2["marketpulse.bronze.candles_1m"]
-            B3["marketpulse.bronze.vwap_5m"]
-            B4["marketpulse.bronze.trades_anomalies"]
-        end
-
-        subgraph Silver ["Silver Layer (Cleaned · Deduplicated · Typed)"]
-            S1["marketpulse.silver.trades<br/>• 5-byte Confluent Header Stripping<br/>• Avro Deserialization<br/>• 1h Watermark Deduplication<br/>• DLT Expectations"]
-            S2["marketpulse.silver.candles<br/>• OHLC Boundary Validation<br/>• Composite Key Dedup"]
-            S3["marketpulse.silver.vwap<br/>• Volume & VWAP Validation"]
-            S4["marketpulse.silver.anomalies<br/>• Threshold & Size Tagging"]
-        end
-
-        subgraph Gold ["Gold Layer (Analytical Materialized Views)"]
-            G1["marketpulse.gold.market_metrics<br/>(1h OHLC · Turnover · VWAP · Buy Ratio)"]
-            G2["marketpulse.gold.price_analysis<br/>(Spread BPS · Returns · Candle Classification)"]
-            G3["marketpulse.gold.volume_analysis<br/>(Retail vs. Whale Segmentation)"]
-            G4["marketpulse.gold.anomaly_analysis<br/>(Aggregated Anomaly Intensities)"]
-        end
-    end
-
-    subgraph Presentation ["Analytics & Serving"]
-        DASH["Databricks AI/BI Dashboards<br/>• Real-Time Candlestick Chart<br/>• Price vs. 5m VWAP Spread<br/>• Order Flow Skew Bar<br/>• Whale Detection Alerts<br/>• Live Trade Tape (Top 50)"]
-    end
-
-    CB --> WS
-    PROD -->|SASL_SSL / PLAIN| T1
-    T1 --> FLK
-    FLK --> T2
-    FLK --> T3
-    FLK --> T4
-
-    T1 -->|Structured Streaming| B1
-    T2 -->|Structured Streaming| B2
-    T3 -->|Structured Streaming| B3
-    T4 -->|Structured Streaming| B4
-
-    B1 --> S1 --> G1
-    S1 --> G3
-    B2 --> S2 --> G2
-    B3 --> S3
-    B4 --> S4 --> G4
-
-    G1 --> DASH
-    G2 --> DASH
-    G3 --> DASH
-    G4 --> DASH
-    S1 --> DASH
-    S4 --> DASH
 ```
 
 ---
 
-## 2. Technology Stack & Rationale
+## 2. Medallion Architecture Breakdown (Databricks)
 
-| Layer | Technology | Engineering Rationale |
-|---|---|---|
-| **Data Source** | Coinbase Advanced Trade WebSocket | Direct tick-level public market execution stream (`BTC-USD`). |
-| **Ingestion** | Python (`asyncio`, `websockets`) | Asynchronous, event-driven networking with exponential backoff and connection recovery. |
-| **Data Integrity** | Python `decimal.Decimal` | Prevents floating-point rounding errors on financial prices and quantities before serializing. |
-| **Serialization** | Apache Avro + Confluent Schema Registry | Strict contract enforcement, compact binary payloads, schema evolution with `FULL` compatibility. |
-| **Message Broker** | Confluent Cloud (Apache Kafka) | Enterprise multi-partition streaming backbone with SASL_SSL / PLAIN encryption. |
-| **Stream Compute** | Apache Flink | Event-time tumbling window aggregations (1m OHLCV, 5m VWAP) and streaming anomaly detection. |
-| **Lakehouse Engine** | Databricks Lakeflow (Declarative Pipelines) | Serverless Spark Structured Streaming with automatic checkpointing, state management, and lineage graphs. |
-| **Data Governance** | Unity Catalog | Three-tier namespace (`marketpulse.<layer>.<table_name>`) for catalog-wide ACLs and schema isolation. |
-| **Storage Format** | Delta Lake | ACID transactions, time travel, schema enforcement, and streaming/batch unification. |
-| **Analytics & BI** | Databricks SQL / AI/BI Dashboards | High-performance sub-second materialized view querying for candlestick charts and live market tapes. |
-| **CI/CD & IaC** | Databricks Asset Bundles (DABs) | Declarative YAML-driven bundle deployments targeting `dev` and `prod` workspaces. |
+- **Bronze (`bronze.*`, isolated per DAB target via `marketpulse.bronze_schema`):** Raw Kafka micro-batches preserving `key`, `value`, `topic`, `partition`, `offset`, `timestamp`, `timestampType`, and `ingested_at`.
+- **Silver (`silver.*`):** Strips the 5-byte Confluent wire header or queries Schema Registry (`avro_utils.py`), applies ANSI-safe `try_cast`/`try_to_timestamp`, enforces `@dp.expect_or_drop` constraints, and runs bounded 1-hour `dropDuplicatesWithinWatermark`.
+- **Gold (`gold.*` Materialized Views):**
+  - `market_metrics`: 1-hour OHLC (`min_by`/`max_by` ordered by `(trade_time, trade_id)`), turnover, VWAP, buyer/seller volume, and `buy_ratio`.
+  - `price_analysis`: 1-minute volatility (`spread_bps`), % returns, and `BULLISH` / `BEARISH` / `DOJI` classification.
+  - `volume_analysis`: USD-notional trade segmentation into **Retail** (`< $10,000`), **Mid-Tier** (`$10,000–$100,000`), and **Whale** (`>= $100,000`).
+  - `vwap_analysis`: 5-minute VWAP vs. 1m candle close slippage (`slippage_bps`, `execution_regime`, momentum).
+  - `anomaly_analysis`: Hourly whale anomaly frequencies and notional intensities.
 
 ---
 
-## 3. Medallion Architecture Breakdown
-
-### 🥉 Bronze Layer — Raw Event Ingestion
-- **Engine:** Spark Structured Streaming (`spark.readStream.format("kafka")`).
-- **Goal:** Ingest continuous micro-batches from Kafka topics while preserving exact raw bytes and metadata without transformation.
-- **Tables:**
-  - `marketpulse.bronze.trades_raw` (Source: `trades.raw`)
-  - `marketpulse.bronze.candles_1m` (Source: `candles.1m`)
-  - `marketpulse.bronze.vwap_5m` (Source: `vwap.5m`)
-  - `marketpulse.bronze.trades_anomalies` (Source: `trades.anomalies`)
-- **Metadata Columns Preserved:** `key`, `value`, `topic`, `partition`, `offset`, `timestamp`, `timestampType`, `ingested_at`.
-
----
-
-### 🥈 Silver Layer — Cleaned, Validated & Deduplicated Streams
-- **Engine:** Spark Structured Streaming (`spark.readStream.table("bronze.<table_name>")`).
-- **Goal:** Unpack binary payloads, standardize data types, enforce data quality constraints, and perform stateful bounded deduplication.
-- **Transformations:**
-  1. **Confluent Wire Format Stripping:** Strips the leading 5-byte header (1 magic byte + 4-byte Schema ID) via `expr("substring(value, 6)")` before passing raw Avro bytes to `from_avro`.
-  2. **Type Casting:** Prices to `DECIMAL(18, 8)` / `DECIMAL(20, 8)`, quantities to `DECIMAL(18, 8)` / `DECIMAL(20, 12)`, timestamps to UTC `TIMESTAMP`.
-  3. **Data Quality Expectations (`@dp.expect_or_drop`):**
-     - `positive_price`: `price > 0`
-     - `positive_quantity`: `quantity > 0`
-     - `valid_product_id`: `product_id IS NOT NULL AND length(trim(product_id)) > 0`
-     - `valid_trade_time`: `trade_time IS NOT NULL`
-     - `high_low_boundary` (Candles): `high_price >= low_price AND high_price >= open_price AND high_price >= close_price`
-  4. **Stateful Event-Time Deduplication:**
-     - Enforces `.withWatermark("trade_time", "1 hour")` / `.withWatermark("window_end", "1 hour")`.
-     - Calls `.dropDuplicatesWithinWatermark(["trade_id"])` to guarantee exactly-once processing while preventing infinite memory growth in Spark state stores.
-- **Tables:**
-  - `marketpulse.silver.trades`
-  - `marketpulse.silver.candles`
-  - `marketpulse.silver.vwap`
-  - `marketpulse.silver.anomalies`
-
----
-
-### 🥇 Gold Layer — Analytical Materialized Views
-- **Engine:** Lakeflow Materialized Views (`@dp.materialized_view`).
-- **Goal:** Precomputed analytical views with automatic incremental refresh, optimized for BI dashboards.
-- **Tables:**
-  - `marketpulse.gold.market_metrics`: 1-hour tumbling window rollups computing OHLC prices via `min_by` / `max_by`, total volume, turnover, VWAP, buyer vs. seller volume, and the **Buy Ratio** order flow sentiment indicator.
-  - `marketpulse.gold.price_analysis`: Spread analysis (`high - low`), basis points volatility (`spread_bps`), % return (`price_change_pct`), and candlestick categorization (`BULLISH`, `BEARISH`, `DOJI`).
-  - `marketpulse.gold.volume_analysis`: Trade size segmentation into **Retail** (`< 0.1 BTC`), **Mid-tier** (`0.1–1.0 BTC`), and **Whale** (`≥ 1.0 BTC`), tracking institutional volume influence.
-  - `marketpulse.gold.anomaly_analysis`: Anomaly frequency, total anomalous volume, peak trade value, and price boundaries.
-
----
-
-## 4. Key Engineering Challenges & Solutions Solved
-
-### 1. Serverless Shaded Kafka JAAS Classpath Conflict
-- **Challenge:** On Databricks Serverless Compute, running Kafka SASL_SSL authentication using the standard `org.apache.kafka.common.security.plain.PlainLoginModule` throws `ClassNotFoundException` / `RESTRICTED_STREAMING_OPTION_PERMISSION_ENFORCED`.
-- **Solution:** Serverless compute shades the Kafka client library. Configured the JAAS module using the required shaded namespace:
-  ```python
-  "kafka.sasl.jaas.config": "kafkashaded.org.apache.kafka.common.security.plain.PlainLoginModule required username='{}' password='{}';"
-  ```
-
-### 2. Deserializing Confluent Schema Registry Wire Format in Spark
-- **Challenge:** Spark's native `from_avro()` requires standard Avro binary payloads. Confluent Schema Registry prepends a 5-byte header (`0x00` magic byte + 4-byte Schema ID integer). Passing the raw Kafka `value` to `from_avro()` crashes with magic byte parsing errors.
-- **Solution:** Pre-filtered against empty/tombstone records (`length(value) > 5`) and stripped the header at the binary level using Spark SQL:
-  ```python
-  expr("substring(value, 6)")
-  ```
-  Combined with `options={"mode": "PERMISSIVE"}` to gracefully turn malformed records into null structs for quarantine via DLT expectations.
-
-### 3. Multi-Schema Unity Catalog Medallion Routing
-- **Challenge:** Default Lakeflow pipelines publish all tables into a single default target schema configured in the pipeline YAML.
-- **Solution:** Leveraged Unity Catalog 2-level namespace resolution in table decorators (`@dp.table(name="bronze.trades_raw")`, `@dp.table(name="silver.trades")`, `@dp.materialized_view(name="gold.market_metrics")`), enabling a single declarative pipeline to dynamically route data across `marketpulse.bronze`, `marketpulse.silver`, and `marketpulse.gold`.
-
-### 4. Streaming State Store Memory Explosion vs. Deduplication
-- **Challenge:** At-least-once delivery from Kafka introduces duplicate trades during network retries. Using unbounded streaming deduplication (`dropDuplicates(["trade_id"])`) without watermarks forces Spark to remember every trade ID forever, resulting in inevitable Out-Of-Memory (OOM) crashes.
-- **Solution:** Implemented event-time watermarking paired with bounded state deduplication:
-  ```python
-  df.withWatermark("trade_time", "1 hour").dropDuplicatesWithinWatermark(["trade_id"])
-  ```
-  This bounds state memory to 1 hour while guaranteeing exactly-once semantics for all operational retries.
-
----
-
-## 5. Repository Structure
+## 3. Repository Structure
 
 ```text
 marketpulse/
-├── .env.example                                      # Environment template for Kafka credentials
-├── .gitignore
-├── requirements.txt                                  # Ingestion Python dependencies
-├── README.md                                         # Project portfolio documentation
-│
-├── ingestion/                                        # Real-time WebSocket Ingestion Service
-│   ├── websocket_client.py                           # Async WebSocket client with backoff
-│   ├── event_parser.py                               # Normalizes Coinbase tick payloads
-│   ├── validator.py                                  # Enforces business rules & Decimal precision
-│   ├── producer.py                                   # Kafka Avro Producer with Schema Registry
-│   └── consumer.py                                   # Local verification Kafka Avro consumer
-│
-├── schemas/                                          # Apache Avro Schemas (.avsc)
-│   ├── trade.avsc                                    # Normalized trade event schema
-│   ├── candles_1m.avsc                               # 1-minute OHLCV candle schema
-│   ├── vwap_5m.avsc                                  # 5-minute VWAP metric schema
-│   └── trades_anomalies.avsc                         # Trade anomaly detection schema
-│
-└── marketpulse_databricks/                           # Databricks Asset Bundle (DAB)
-    ├── databricks.yml                                # DAB configuration (dev/prod targets)
-    ├── pyproject.toml                                # Python project packaging
-    │
-    ├── resources/
-    │   └── marketpulse_databricks_etl.pipeline.yml  # Declarative Pipeline definition
-    │
-    ├── dashboards/
-    │   └── market_overview_queries.sql               # Production Databricks SQL queries
-    │
-    └── src/
-        └── marketpulse_databricks_etl/
-            └── transformations/
-                ├── bronze/                           # Bronze Ingestion Streaming Tables
-                │   ├── trades_raw.py                 # Kafka trades.raw -> bronze.trades_raw
-                │   ├── candles_1m.py                 # Kafka candles.1m -> bronze.candles_1m
-                │   ├── vwap_5m.py                    # Kafka vwap.5m -> bronze.vwap_5m
-                │   └── trades_anomalies.py           # Kafka trades.anomalies -> bronze.trades_anomalies
-                │
-                ├── silver/                           # Silver Cleaned & Deduplicated Tables
-                │   ├── trades.py                     # Unpack wire format, type, dedup trades
-                │   ├── candles.py                    # OHLC boundary validation & typing
-                │   ├── vwap.py                       # VWAP & volume consistency checks
-                │   └── anomalies.py                  # Anomaly tagging & categorization
-                │
-                └── gold/                             # Gold Materialized Views (Analytics)
-                    ├── market_metrics.py             # 1h OHLC, Volume, VWAP, Order Flow Skew
-                    ├── price_analysis.py             # Volatility BPS, Returns, Candle Class
-                    ├── volume_analysis.py            # Retail vs. Whale Flow Segmentation
-                    └── anomaly_analysis.py           # Anomaly Frequency & Peak Intensities
+├── .env.example                          # Environment variables template
+├── .github/workflows/                    # CI tests/builds, Databricks deploy, Terraform plan/apply
+├── docker-compose.yml                    # Full local stack + optional `cdc` profile
+├── Dockerfile                            # Python worker image (ingestion & stream consumers)
+├── requirements.txt                      # Shared Python dependencies
+├── schemas/                              # Apache Avro contracts (.avsc)
+├── ingestion/                            # Coinbase WS client, parser, Decimal validator, Avro producer
+├── flink/                                # Flink SQL DDL reference & 1m/5m/anomaly queries
+├── processing/
+│   ├── common/                           # FastAvroDecoder & OpenTelemetry trace propagation
+│   ├── redis/                            # Coalesced Lua-guarded Redis state & CDC rule consumer
+│   └── postgres/                         # Neon analytics sink, DDL, and CDC operational schema
+├── cdc/                                  # Debezium PostgreSQL connector template & registration script
+├── backend/                              # FastAPI REST + shared WebSocket broadcast hub + metrics
+├── frontend/                             # Next.js 15 + TypeScript + Tailwind + lightweight-charts UI
+├── monitoring/                           # Prometheus (+ alert.rules.yml), Grafana dashboard, Tempo
+├── infra/terraform/                      # Confluent Cloud topics/SR + Databricks secret scope IaC
+├── marketpulse_databricks/               # Databricks Asset Bundle (Lakeflow ETL + Streamlit App)
+└── tests/                                # Python unit & API/consumer regression tests
 ```
 
 ---
 
-## 6. Deployment & Quickstart
+## 4. Quickstart & Verification
 
 ### Prerequisites
-1. Python 3.12+
-2. Databricks CLI (`v0.200+`) authenticated to your Databricks Workspace
-3. Confluent Cloud account with a cluster and Schema Registry
+- Python 3.11+ / 3.12, Node.js 20+, Docker & Docker Compose
+- Confluent Cloud cluster + Schema Registry (optional Neon PostgreSQL & Databricks workspace)
 
-### Step 1: Configure Ingestion Credentials
-Create a `.env` file in the root directory:
+### 1. Configure Environment
 ```bash
-# Supported Pairs (comma-separated)
-PRODUCTS=BTC-USD,ETH-USD,SOL-USD
-
-# Confluent Cloud Kafka
-BOOTSTRAP_SERVERS=pkc-xxxxx.us-east-2.aws.confluent.cloud:9092
-KAFKA_API_KEY=YOUR_KAFKA_KEY
-KAFKA_API_SECRET=YOUR_KAFKA_SECRET
-
-# Schema Registry
-SCHEMA_REGISTRY_URL=https://psrc-xxxxx.us-east-2.aws.confluent.cloud
-SCHEMA_REGISTRY_API_KEY=YOUR_SR_KEY
-SCHEMA_REGISTRY_API_SECRET=YOUR_SR_SECRET
+cp .env.example .env
+# Populate Confluent Cloud, Schema Registry, and Neon credentials in .env
 ```
 
-### Step 2: Configure Databricks Secrets
-Store credentials in the `marketpulse` secret scope in your Databricks workspace:
+### 2. Run Automated Tests & Checks
 ```bash
-databricks secrets create-scope marketpulse
-databricks secrets put-secret marketpulse bootstrap_servers --string-value "pkc-xxxxx.us-east-2.aws.confluent.cloud:9092"
-databricks secrets put-secret marketpulse kafka_api_key --string-value "YOUR_KAFKA_KEY"
-databricks secrets put-secret marketpulse kafka_api_secret --string-value "YOUR_KAFKA_SECRET"
+# Root Python unit & regression tests
+python -m unittest discover -s tests -v
+
+# Databricks validator & pipeline config unit tests
+python -m unittest marketpulse_databricks/tests/test_validator.py marketpulse_databricks/tests/test_pipeline_config.py -v
+
+# Frontend typecheck & production build
+cd frontend && npm ci && npm run lint && npm run build
 ```
 
-### Step 3: Run Unit Tests
-Verify data validation and multi-product parsing:
+### 3. Start Local Stack with Docker Compose
 ```bash
-python -m unittest marketpulse_databricks/tests/test_validator.py
-```
-
-### Step 4: Run Ingestion Engine
-
-#### Option A: Native Python
-```bash
-pip install -r requirements.txt
-python ingestion/websocket_client.py
-```
-
-#### Option B: Docker Container (Recommended for Production)
-```bash
+# Core streaming, Redis/Postgres sinks, FastAPI, Next.js, Prometheus, Grafana, Tempo
 docker compose up -d
-# Check logs
-docker compose logs -f
+
+# Optional: enable Debezium CDC profile
+# Set ENABLE_CDC_CONSUMER=true in .env, then:
+docker compose --profile cdc up -d
+python cdc/register_connector.py
 ```
 
-### Step 5: Deploy and Run Databricks Lakeflow Pipeline
+### 4. Deploy Databricks Asset Bundle & Terraform
 ```bash
+# Databricks Asset Bundle (dev isolates schemas as <user>_{bronze,silver,gold}; prod targets bronze/silver/gold)
 cd marketpulse_databricks
-
-# Deploy the bundle to the development environment
 databricks bundle deploy --target dev
 
-# Trigger the Lakeflow Pipeline (use --full-refresh if applying new Liquid Clustering definitions)
-databricks bundle run marketpulse_databricks_etl --full-refresh
+# Terraform (configure remote state in infra/terraform/backend.hcl first)
+cd ../infra/terraform
+terraform init -backend-config=backend.hcl
+terraform plan
 ```
-
-### Step 6: Deploy Databricks App (Interactive Streamlit UI)
-Deploy the native interactive Streamlit dashboard directly to your Databricks workspace:
-```bash
-cd marketpulse_databricks
-
-# Deploy via Databricks Asset Bundle (includes Lakeflow Pipeline + App)
-databricks bundle deploy --target dev
-```
-Once deployed, open **Compute** $\rightarrow$ **Apps** $\rightarrow$ **marketpulse-crypto-dashboard** in the Databricks UI to launch the live app.
 
 ---
 
-## 7. Databricks AI/BI Dashboards
+## 5. Endpoints & Observability Ports (Bound to `127.0.0.1` by Default)
 
-The Gold and Silver tables feed directly into **Databricks AI/BI Dashboards** to deliver real-time market intelligence:
-
-1. **Executive KPI Cards:** Real-time BTC Price, Cumulative Volume, % Whale Flow, and Active Anomalies.
-2. **1-Minute Candlestick Chart:** Interactive OHLC chart with Bullish/Bearish classification.
-3. **Execution Price vs. 5m VWAP Spread:** Real-time benchmark comparison tracking institutional momentum.
-4. **Order Flow Sentiment Bar:** Buyer vs. Seller initiated volume skew with a 50% neutral benchmark line.
-5. **Retail vs. Whale Flow:** Stacked volume segmentation separating retail orders from whale blocks.
-6. **Live Execution Tape:** Real-time stream of incoming trades with color-coded side indicators.
-
-*(All dashboard queries are located in [marketpulse_databricks/dashboards/market_overview_queries.sql](file:///d:/projects/marketpulse/marketpulse_databricks/dashboards/market_overview_queries.sql)).*
+| Service | Default Address | Purpose |
+|---|---|---|
+| Next.js Terminal | `http://127.0.0.1:3001` | Live charts, trade tape, whale alerts & CDC rules UI |
+| FastAPI Backend | `http://127.0.0.1:8080` | REST snapshots/history, WebSockets (`/ws/market/{id}`), `/health`, `/metrics` |
+| Grafana | `http://127.0.0.1:3000` | Pipeline health, consumer lag, throughput & Tempo trace explorer |
+| Prometheus | `http://127.0.0.1:9090` | Scrape metrics & `alert.rules.yml` evaluation |
+| Tempo | `http://127.0.0.1:3200` | Distributed OpenTelemetry traces (OTLP gRPC on `4317`) |
+| Debezium Connect (`cdc` profile) | `http://127.0.0.1:8083` | PostgreSQL logical replication connector API |
 
 ---
 
-## 8. License
+## 6. License
 
 Distributed under the Apache 2.0 License.
-

@@ -5,7 +5,7 @@ import threading
 import unittest
 from datetime import datetime, timezone
 from decimal import Decimal
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import fastavro
 import psycopg
@@ -252,6 +252,66 @@ class TestPostgresSinkConsumer(unittest.TestCase):
         self.assertTrue(ok)
         self.assertEqual(attempts["n"], 2)
         good_conn.commit.assert_called_once()
+        self.assertGreaterEqual(good_cur.execute.call_count, 2)
+
+    def test_transient_decoder_error_retries_same_batch_without_skipping(self):
+        import requests
+
+        sr_client = MagicMock()
+        sr_client.get_schema.side_effect = [
+            requests.ConnectionError("sr down 1"),
+            requests.ConnectionError("sr down 2"),
+            requests.ConnectionError("sr down 3"),
+            requests.ConnectionError("sr down 4"),
+            Schema(json.dumps(self.anomaly_schema), "AVRO"),
+        ]
+        stop_event = threading.Event()
+        decoder = FastAvroDecoder(sr_client, stop_event=stop_event)
+
+        good_cur = MagicMock()
+        good_conn = MagicMock()
+        good_conn.closed = False
+        good_conn.cursor.return_value.__enter__.return_value = good_cur
+
+        sink = PostgresSinkConsumer(
+            dsn="postgresql://fake/db",
+            decoder=decoder,
+            conn_factory=lambda _dsn: good_conn,
+        )
+
+        raw = _encode_confluent_avro(
+            self.anomaly_schema,
+            4,
+            {
+                "trade_id": "778",
+                "product_id": "BTC-USD",
+                "trade_time": "2026-12-03T10:00:02.000Z",
+                "price": Decimal("95000.00000000"),
+                "quantity": Decimal("2.000000000000"),
+                "trade_value": Decimal("190000.00000000"),
+                "anomaly_type": "LARGE_TRADE",
+                "threshold": Decimal("100000.00000000"),
+            },
+        )
+        msg = _make_kafka_msg("trades_anomalies_sink", 0, 20, raw)
+        kafka_consumer = MagicMock()
+        calls = {"n": 0}
+
+        def consume_once(**_kwargs):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return [msg]
+            stop_event.set()
+            return []
+
+        kafka_consumer.consume.side_effect = consume_once
+        with patch.object(stop_event, "wait", return_value=False):
+            sink.run(kafka_consumer, stop_event, {("trades_anomalies_sink", 0)})
+
+        good_conn.commit.assert_called_once()
+        kafka_consumer.store_offsets.assert_called_once_with(
+            offsets=[TopicPartition("trades_anomalies_sink", 0, 21)]
+        )
 
 
 if __name__ == "__main__":

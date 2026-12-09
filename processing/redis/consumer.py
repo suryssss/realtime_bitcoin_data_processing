@@ -1,3 +1,4 @@
+import json
 import logging
 import os
 import signal
@@ -6,6 +7,7 @@ import sys
 import threading
 import time
 from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
@@ -23,7 +25,11 @@ from processing.common.kafka_avro import (  # noqa: E402
     TransientDecoderError,
     commit_stored_offsets,
 )
-from processing.common.tracing import init_tracing, start_linked_consumer_span  # noqa: E402
+from processing.common.tracing import (  # noqa: E402
+    init_tracing,
+    shutdown_tracing,
+    start_linked_consumer_span,
+)
 
 from processing.redis.config import (  # noqa: E402
     CONSUMER_AUTO_COMMIT_INTERVAL_MS,
@@ -65,7 +71,13 @@ TOPIC_KEY_TEMPLATES = {
     "vwap.5m": "market:{}:vwap:5m",
     "trades.anomalies": "market:{}:anomaly:latest",
     "trades_anomalies_sink": "market:{}:anomaly:latest",
+    "cdc.marketpulse.public.product_configs": "config:product:{}",
+    "cdc.marketpulse.public.alert_rules": "config:alerts:{}",
 }
+
+CDC_PRODUCT_CONFIG_TOPIC = "cdc.marketpulse.public.product_configs"
+CDC_ALERT_RULES_TOPIC = "cdc.marketpulse.public.alert_rules"
+CDC_TOPICS = {CDC_PRODUCT_CONFIG_TOPIC, CDC_ALERT_RULES_TOPIC}
 
 UPDATE_IF_NEWER_LUA = """
 local existing_ts = redis.call('HGET', KEYS[1], '_event_timestamp')
@@ -130,7 +142,33 @@ def get_event_timestamp(topic: str, data: dict[str, Any]) -> int:
             raise ValueError(f"Missing window_end in {topic} message")
         return _to_epoch_ms(value)
 
+    if topic in CDC_TOPICS:
+        ts_ms = data.get("_cdc_ts_ms")
+        if ts_ms is not None:
+            return int(ts_ms)
+        fallback_ts = data.get("updated_at") or data.get("created_at")
+        if fallback_ts:
+            return _to_epoch_ms(fallback_ts)
+        return int(time.time() * 1000)
+
     raise ValueError(f"Unsupported topic: {topic}")
+
+
+def parse_debezium_event(raw_value: bytes) -> dict[str, Any]:
+    """Parse a Debezium JSON CDC envelope (or unwrapped payload) into a normalized dict."""
+    decoded = json.loads(raw_value.decode("utf-8"))
+    if not isinstance(decoded, dict):
+        raise ValueError("CDC payload must be a JSON object")
+    payload = decoded.get("payload") if isinstance(decoded.get("payload"), dict) else decoded
+    op = str(payload.get("op") or "u")
+    record = payload.get("before") if op == "d" else (payload.get("after") or payload)
+    if not isinstance(record, dict) or not record.get("product_id"):
+        raise ValueError("CDC event missing product_id")
+    normalized = dict(record)
+    normalized["_cdc_op"] = op
+    if payload.get("ts_ms") is not None:
+        normalized["_cdc_ts_ms"] = int(payload["ts_ms"])
+    return normalized
 
 
 def get_event_sequence(topic: str, data: dict[str, Any]) -> int:
@@ -141,6 +179,13 @@ def get_event_sequence(topic: str, data: dict[str, Any]) -> int:
             text = str(raw_id).strip()
             if text.isdigit():
                 return int(text)
+    if topic in ("candles.1m", "vwap.5m"):
+        raw_count = data.get("trade_count")
+        if raw_count is not None:
+            try:
+                return max(0, int(raw_count))
+            except (TypeError, ValueError):
+                return 0
     return 0
 
 
@@ -203,8 +248,10 @@ class MarketStateConsumer:
 
         self._update_script = redis_client.register_script(UPDATE_IF_NEWER_LUA)
         self.latest_order_cache: dict[str, tuple[int, int]] = {}
+        self.product_configs: dict[str, dict[str, Any]] = {}
+        self.alert_rules: dict[str, dict[str, dict[str, Any]]] = {}
         self._tracer = init_tracing("marketpulse-redis-consumer")
-        self._last_batch_headers: list[Any] | None = None
+        self._batch_trace_headers: list[Any] = []
 
         self._period_start = time.monotonic()
         self._period_consumed = 0
@@ -225,10 +272,11 @@ class MarketStateConsumer:
         dict[str, int],
     ]:
         """Decode a batch of Kafka messages and keep only the newest event per Redis key."""
-        pending_updates: dict[str, tuple[int, int, str, dict[str, Any]]] = {}
-        batch_offsets: dict[tuple[str, int], int] = {}
-        stats = {"consumed": 0, "stale": 0, "errors": 0}
+        decoded_items: list[tuple[str, tuple[str, int], int, str, int, int, dict[str, Any], Any]] = []
+        poison_pills: list[tuple[str, tuple[str, int], int, Exception, Any]] = []
+        tombstones: list[tuple[tuple[str, int], int]] = []
 
+        # Stage 1: Decode entire batch first so TransientDecoderError leaves zero partial state/metrics.
         for msg in msgs:
             err = msg.error()
             if err is not None:
@@ -242,11 +290,14 @@ class MarketStateConsumer:
             raw_value = msg.value()
 
             if raw_value is None:
-                batch_offsets[tp_key] = next_offset
+                tombstones.append((tp_key, next_offset))
                 continue
 
             try:
-                data = self.decoder.decode(raw_value, topic)
+                if topic in CDC_TOPICS:
+                    data = parse_debezium_event(raw_value)
+                else:
+                    data = self.decoder.decode(raw_value, topic)
                 redis_key = get_redis_key(topic, data)
                 event_ts = get_event_timestamp(topic, data)
                 event_seq = get_event_sequence(topic, data)
@@ -255,29 +306,75 @@ class MarketStateConsumer:
                 raise
             except (
                 SerializationError,
+                json.JSONDecodeError,
+                UnicodeDecodeError,
                 ValueError,
                 TypeError,
                 KeyError,
                 EOFError,
                 struct.error,
             ) as exc:
-                stats["errors"] += 1
-                batch_offsets[tp_key] = next_offset
-                REDIS_DECODE_ERRORS.labels(topic=topic, error_type=type(exc).__name__).inc()
-                logger.exception(
-                    "Poison-pill message skipped | topic=%s | partition=%s | offset=%s",
-                    topic,
-                    msg.partition(),
-                    msg.offset(),
-                )
+                poison_pills.append((topic, tp_key, next_offset, exc, msg))
                 continue
 
-            stats["consumed"] += 1
-            batch_offsets[tp_key] = next_offset
-            REDIS_MESSAGES_CONSUMED.labels(topic=topic).inc()
             msg_headers = msg.headers() if hasattr(msg, "headers") else None
+            decoded_items.append((topic, tp_key, next_offset, redis_key, event_ts, event_seq, data, msg_headers))
+
+        # Stage 2: Apply offsets, metrics, and coalescing once decoding of the batch succeeded.
+        pending_updates: dict[str, tuple[int, int, str, dict[str, Any]]] = {}
+        batch_offsets: dict[tuple[str, int], int] = {}
+        stats = {"consumed": 0, "stale": 0, "errors": 0}
+        batch_headers: list[Any] = []
+
+        for tp_key, next_offset in tombstones:
+            batch_offsets[tp_key] = max(batch_offsets.get(tp_key, -1), next_offset)
+
+        for topic, tp_key, next_offset, exc, msg in poison_pills:
+            stats["errors"] += 1
+            batch_offsets[tp_key] = max(batch_offsets.get(tp_key, -1), next_offset)
+            REDIS_DECODE_ERRORS.labels(topic=topic, error_type=type(exc).__name__).inc()
+            logger.exception(
+                "Poison-pill message skipped | topic=%s | partition=%s | offset=%s",
+                topic,
+                msg.partition(),
+                msg.offset(),
+                exc_info=exc,
+            )
+
+        for topic, tp_key, next_offset, redis_key, event_ts, event_seq, data, msg_headers in decoded_items:
+            stats["consumed"] += 1
+            batch_offsets[tp_key] = max(batch_offsets.get(tp_key, -1), next_offset)
+            REDIS_MESSAGES_CONSUMED.labels(topic=topic).inc()
             if msg_headers:
-                self._last_batch_headers = msg_headers
+                batch_headers.append(msg_headers)
+
+            if topic == CDC_PRODUCT_CONFIG_TOPIC:
+                pid = str(data["product_id"]).strip().upper()
+                if data.get("_cdc_op") == "d":
+                    self.product_configs.pop(pid, None)
+                else:
+                    self.product_configs[pid] = {
+                        "product_id": pid,
+                        "is_active": bool(data.get("is_active", True)),
+                        "whale_threshold_usd": float(data.get("whale_threshold_usd") or 100000.0),
+                        "updated_at": str(data.get("updated_at") or ""),
+                    }
+                data = dict(self.product_configs.get(pid, {"product_id": pid, "deleted": "true"}))
+            elif topic == CDC_ALERT_RULES_TOPIC:
+                pid = str(data["product_id"]).strip().upper()
+                rule_id = str(data.get("rule_id") or "")
+                rules_map = self.alert_rules.setdefault(pid, {})
+                if data.get("_cdc_op") == "d":
+                    rules_map.pop(rule_id, None)
+                elif rule_id:
+                    rules_map[rule_id] = {
+                        "rule_id": rule_id,
+                        "product_id": pid,
+                        "condition_type": str(data.get("condition_type") or "").upper(),
+                        "threshold": float(data.get("threshold") or 0.0),
+                        "enabled": bool(data.get("enabled", True)),
+                    }
+                data = {"product_id": pid, "rules_json": json.dumps(list(rules_map.values()))}
 
             incoming_order = (event_ts, event_seq)
             pending_entry = pending_updates.get(redis_key)
@@ -296,13 +393,91 @@ class MarketStateConsumer:
                     REDIS_STALE_SKIPPED.labels(topic=pending_entry[2], layer="memory").inc()
                 pending_updates[redis_key] = (event_ts, event_seq, topic, data)
 
+            if topic == "trades.raw":
+                self._evaluate_cdc_rules(data, event_ts, event_seq, pending_updates)
+
+        self._batch_trace_headers = batch_headers
         return pending_updates, batch_offsets, stats
+
+    def _evaluate_cdc_rules(
+        self,
+        trade: dict[str, Any],
+        event_ts: int,
+        event_seq: int,
+        pending_updates: dict[str, tuple[int, int, str, dict[str, Any]]],
+    ) -> None:
+        """Evaluate CDC-synced product whale thresholds and custom alert rules on incoming trades."""
+        pid = str(trade.get("product_id") or "").strip().upper()
+        if not pid:
+            return
+        try:
+            price = Decimal(str(trade.get("price")))
+            quantity = Decimal(str(trade.get("quantity")))
+        except (InvalidOperation, TypeError, ValueError):
+            return
+        trade_value = price * quantity
+
+        prod_cfg = self.product_configs.get(pid)
+        if prod_cfg and prod_cfg.get("is_active", True):
+            threshold = Decimal(str(prod_cfg["whale_threshold_usd"]))
+            if threshold > 0 and trade_value >= threshold:
+                anom_key = f"market:{pid}:anomaly:latest"
+                anom_payload = {
+                    "trade_id": str(trade.get("trade_id") or ""),
+                    "product_id": pid,
+                    "trade_time": str(trade.get("trade_time") or ""),
+                    "price": str(price),
+                    "quantity": str(quantity),
+                    "trade_value": str(trade_value),
+                    "anomaly_type": "LARGE_TRADE_CDC",
+                    "threshold": str(threshold),
+                }
+                existing_anom = pending_updates.get(anom_key)
+                min_anom_order = (
+                    (existing_anom[0], existing_anom[1])
+                    if existing_anom is not None
+                    else self.latest_order_cache.get(anom_key, (-1, -1))
+                )
+                if (event_ts, event_seq) > min_anom_order:
+                    pending_updates[anom_key] = (event_ts, event_seq, "trades_anomalies_sink", anom_payload)
+
+        for rule in self.alert_rules.get(pid, {}).values():
+            if not rule.get("enabled", True):
+                continue
+            cond = rule.get("condition_type")
+            rule_thresh = Decimal(str(rule.get("threshold") or 0))
+            matched = (
+                (cond == "PRICE_ABOVE" and price >= rule_thresh)
+                or (cond == "PRICE_BELOW" and price <= rule_thresh)
+                or (cond == "TRADE_VALUE_ABOVE" and trade_value >= rule_thresh)
+            )
+            if matched:
+                alert_key = f"market:{pid}:alert:latest"
+                alert_payload = {
+                    "rule_id": str(rule["rule_id"]),
+                    "product_id": pid,
+                    "condition_type": str(cond),
+                    "threshold": str(rule_thresh),
+                    "price": str(price),
+                    "trade_value": str(trade_value),
+                    "trade_id": str(trade.get("trade_id") or ""),
+                    "trade_time": str(trade.get("trade_time") or ""),
+                }
+                existing_alert = pending_updates.get(alert_key)
+                min_alert_order = (
+                    (existing_alert[0], existing_alert[1])
+                    if existing_alert is not None
+                    else self.latest_order_cache.get(alert_key, (-1, -1))
+                )
+                if (event_ts, event_seq) > min_alert_order:
+                    pending_updates[alert_key] = (event_ts, event_seq, "cdc.alert", alert_payload)
 
     def flush_pending(
         self, pending_updates: dict[str, tuple[int, int, str, dict[str, Any]]]
     ) -> tuple[int, int]:
         """Write coalesced updates to Redis in a single non-transactional pipeline."""
         if not pending_updates:
+            self._batch_trace_headers = []
             return 0, 0
 
         items = list(pending_updates.items())
@@ -310,7 +485,7 @@ class MarketStateConsumer:
         with start_linked_consumer_span(
             self._tracer,
             "redis.flush_batch",
-            msg_headers=self._last_batch_headers,
+            batch_headers=self._batch_trace_headers or None,
             attributes={"redis.pipeline_keys": len(items)},
         ):
             pipe = self.redis_client.pipeline(transaction=False)
@@ -327,7 +502,7 @@ class MarketStateConsumer:
                 )
 
             results = pipe.execute()
-        self._last_batch_headers = None
+        self._batch_trace_headers = []
         REDIS_FLUSH_DURATION.observe(time.perf_counter() - started_at)
 
         written = 0
@@ -458,13 +633,25 @@ class MarketStateConsumer:
                 self._maybe_log_summary(force=False)
                 continue
 
-            try:
-                pending_updates, batch_offsets, stats = self.coalesce_batch(msgs)
-            except TransientDecoderError as exc:
-                logger.warning("Transient decoder error; pausing before re-consuming batch: %s", exc)
-                if stop_event.wait(1.0):
+            decode_delay = 0.5
+            decoded = None
+            while not stop_event.is_set():
+                try:
+                    decoded = self.coalesce_batch(msgs)
                     break
-                continue
+                except TransientDecoderError as exc:
+                    logger.warning(
+                        "Transient decoder error; retaining batch and retrying in %.1fs: %s",
+                        decode_delay,
+                        exc,
+                    )
+                    if stop_event.wait(decode_delay):
+                        break
+                    decode_delay = min(decode_delay * 2.0, 5.0)
+
+            if decoded is None:
+                break
+            pending_updates, batch_offsets, stats = decoded
 
             if pending_updates:
                 flushed = self._flush_with_retry(pending_updates, stop_event)
@@ -582,6 +769,7 @@ def main() -> None:
         finally:
             consumer.close()
             redis_client.close()
+            shutdown_tracing()
             logger.info("Kafka consumer and Redis client closed")
 
 

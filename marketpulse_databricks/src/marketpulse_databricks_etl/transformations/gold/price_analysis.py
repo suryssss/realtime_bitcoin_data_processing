@@ -7,8 +7,11 @@ from pyspark.sql.functions import (
 )
 
 
+from pipeline_config import layer_table
+
+
 @dp.materialized_view(
-    name="gold.price_analysis",
+    name=layer_table("gold", "price_analysis"),
     table_properties={
         "quality": "gold",
         "delta.autoOptimize.optimizeWrite": "true",
@@ -19,7 +22,7 @@ from pyspark.sql.functions import (
 def price_analysis():
 
     # 1. Read clean 1-minute candles from Silver
-    candles = spark.read.table("silver.candles")
+    candles = spark.read.table(layer_table("silver", "candles"))
 
     # 2. Derive price momentum, volatility spread, and candlestick classification
     return (

@@ -38,7 +38,7 @@ class _FakeAsyncPool:
                     rows = list(pool.rows_by_query.get("anomalies", []))
                 elif "from product_configs" in sql_lower or "update product_configs" in sql_lower:
                     rows = list(pool.rows_by_query.get("product_configs", []))
-                elif "from alert_rules" in sql_lower or "into alert_rules" in sql_lower:
+                elif "from alert_rules" in sql_lower or "into alert_rules" in sql_lower or "delete from alert_rules" in sql_lower:
                     rows = list(pool.rows_by_query.get("alert_rules", []))
                 else:
                     rows = []
@@ -227,6 +227,49 @@ class TestBackendAPI(unittest.TestCase):
                 msg = ws.receive_json()
                 self.assertEqual(msg["product_id"], "ETH-USD")
                 self.assertEqual(msg["latest_trade"]["price"], "3500.25")
+
+    def test_unmatched_route_does_not_leak_path_to_prometheus(self):
+        with self._build_client() as client:
+            r404 = client.get("/nonexistent-scanner-probe-12345")
+            self.assertEqual(r404.status_code, 404)
+            metrics_text = client.get("/metrics").text
+            self.assertIn('endpoint="__unmatched__"', metrics_text)
+            self.assertNotIn("/nonexistent-scanner-probe-12345", metrics_text)
+
+    def test_market_broadcast_hub_shares_single_redis_poller(self):
+        import asyncio
+        from backend.routes.ws import MarketBroadcastHub
+
+        async def _run():
+            fake_redis = _FakeAsyncRedis(
+                hashes={
+                    "market:BTC-USD:latest": {"price": "95000", "_event_timestamp": "1000", "_event_seq": "1"}
+                }
+            )
+            hub = MarketBroadcastHub(poll_interval=0.05)
+            q1, snap1 = await hub.subscribe("BTC-USD", fake_redis)
+            q2, snap2 = await hub.subscribe("BTC-USD", fake_redis)
+            self.assertEqual(snap1["latest_trade"]["price"], "95000")
+            self.assertEqual(snap2["latest_trade"]["price"], "95000")
+            self.assertEqual(len(hub._tasks), 1)
+
+            fake_redis.hashes["market:BTC-USD:latest"] = {
+                "price": "95500",
+                "_event_timestamp": "2000",
+                "_event_seq": "2",
+            }
+            upd1 = await asyncio.wait_for(q1.get(), timeout=1.0)
+            upd2 = await asyncio.wait_for(q2.get(), timeout=1.0)
+            self.assertEqual(upd1["latest_trade"]["price"], "95500")
+            self.assertEqual(upd2["latest_trade"]["price"], "95500")
+
+            await hub.unsubscribe("BTC-USD", q1)
+            self.assertEqual(len(hub._tasks), 1)
+            await hub.unsubscribe("BTC-USD", q2)
+            self.assertEqual(len(hub._tasks), 0)
+            await hub.close()
+
+        asyncio.run(_run())
 
 
 if __name__ == "__main__":

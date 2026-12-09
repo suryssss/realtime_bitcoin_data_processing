@@ -15,4 +15,4 @@ SELECT
 FROM `marketpulse`.`market_pulse`.`trades_valid_time`
 WHERE
     CAST(price AS DECIMAL(20, 8)) *
-    CAST(quantity AS DECIMAL(20, 12)) > 100000;
+    CAST(quantity AS DECIMAL(20, 12)) >= 100000;

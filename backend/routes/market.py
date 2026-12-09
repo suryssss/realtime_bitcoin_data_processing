@@ -1,3 +1,5 @@
+import logging
+
 from fastapi import APIRouter, HTTPException, Query, Request
 
 from backend.config import get_supported_products
@@ -11,6 +13,7 @@ from backend.schemas import (
 )
 
 router = APIRouter(prefix="/api/v1", tags=["Market"])
+logger = logging.getLogger("marketpulse-api")
 
 
 def validate_product(product_id: str) -> str:
@@ -24,7 +27,11 @@ def validate_product(product_id: str) -> str:
 async def get_market_snapshot(product_id: str, request: Request) -> MarketSnapshotResponse:
     """Return sub-second latest trade, 1m candle, 5m VWAP, and anomaly state from Redis."""
     pid = validate_product(product_id)
-    snapshot = await fetch_redis_snapshot(request.app.state.redis, pid)
+    try:
+        snapshot = await fetch_redis_snapshot(request.app.state.redis, pid)
+    except Exception:
+        logger.exception("Redis snapshot lookup failed for %s", pid)
+        raise HTTPException(status_code=503, detail="Redis serving cache unavailable")
     return MarketSnapshotResponse(**snapshot)
 
 
@@ -45,9 +52,13 @@ async def get_candles(
         ORDER BY window_start DESC
         LIMIT %s
     """
-    async with request.app.state.pg_pool.connection() as conn:
-        cur = await conn.execute(query, (pid, limit))
-        rows = await cur.fetchall()
+    try:
+        async with request.app.state.pg_pool.connection() as conn:
+            cur = await conn.execute(query, (pid, limit))
+            rows = await cur.fetchall()
+    except Exception:
+        logger.exception("Candles query failed for %s", pid)
+        raise HTTPException(status_code=503, detail="Historical market database unavailable")
     rows.reverse()
     return [CandleItem(**row) for row in rows]
 
@@ -68,9 +79,13 @@ async def get_vwap_history(
         ORDER BY window_start DESC
         LIMIT %s
     """
-    async with request.app.state.pg_pool.connection() as conn:
-        cur = await conn.execute(query, (pid, limit))
-        rows = await cur.fetchall()
+    try:
+        async with request.app.state.pg_pool.connection() as conn:
+            cur = await conn.execute(query, (pid, limit))
+            rows = await cur.fetchall()
+    except Exception:
+        logger.exception("VWAP query failed for %s", pid)
+        raise HTTPException(status_code=503, detail="Historical market database unavailable")
     rows.reverse()
     return [VwapItem(**row) for row in rows]
 
@@ -91,9 +106,13 @@ async def get_recent_trades(
         ORDER BY trade_time DESC
         LIMIT %s
     """
-    async with request.app.state.pg_pool.connection() as conn:
-        cur = await conn.execute(query, (pid, limit))
-        rows = await cur.fetchall()
+    try:
+        async with request.app.state.pg_pool.connection() as conn:
+            cur = await conn.execute(query, (pid, limit))
+            rows = await cur.fetchall()
+    except Exception:
+        logger.exception("Recent trades query failed for %s", pid)
+        raise HTTPException(status_code=503, detail="Historical market database unavailable")
     return [TradeItem(**row) for row in rows]
 
 
@@ -127,8 +146,12 @@ async def get_anomalies(
         """
         params = (limit,)
 
-    async with request.app.state.pg_pool.connection() as conn:
-        cur = await conn.execute(query, params)
-        rows = await cur.fetchall()
+    try:
+        async with request.app.state.pg_pool.connection() as conn:
+            cur = await conn.execute(query, params)
+            rows = await cur.fetchall()
+    except Exception:
+        logger.exception("Anomalies query failed (product_id=%s)", product_id)
+        raise HTTPException(status_code=503, detail="Historical market database unavailable")
     return [AnomalyItem(**row) for row in rows]
 

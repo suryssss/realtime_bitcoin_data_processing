@@ -105,3 +105,26 @@ export interface HealthStatus {
   postgres: string;
 }
 
+export interface ProductConfigItem {
+  product_id: string;
+  is_active: boolean;
+  whale_threshold_usd: number;
+  updated_at: string;
+}
+
+export interface AlertRuleItem {
+  rule_id: number;
+  product_id: string;
+  condition_type: "PRICE_ABOVE" | "PRICE_BELOW" | "TRADE_VALUE_ABOVE" | string;
+  threshold: number;
+  enabled: boolean;
+  created_at: string;
+}
+
+export interface AlertRuleCreate {
+  product_id: string;
+  condition_type: "PRICE_ABOVE" | "PRICE_BELOW" | "TRADE_VALUE_ABOVE";
+  threshold: number;
+  enabled: boolean;
+}
+
