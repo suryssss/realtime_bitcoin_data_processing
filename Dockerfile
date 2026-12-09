@@ -1,5 +1,5 @@
 # ==============================================================================
-# MarketPulse — Real-Time Coinbase Ingestion Service
+# MarketPulse — Real-Time Ingestion & Redis Stream Processing Image
 # ==============================================================================
 FROM python:3.11-slim
 
@@ -22,11 +22,11 @@ RUN pip install --no-cache-dir -r requirements.txt
 # Copy application artifacts
 COPY schemas/ ./schemas/
 COPY ingestion/ ./ingestion/
+COPY processing/ ./processing/
 
 # Run as non-privileged service user
 RUN useradd -m -u 1000 appuser && chown -R appuser:appuser /app
 USER appuser
 
-# Start streaming ingestion service
-CMD ["python", "ingestion/websocket_client.py"]
-
+# Default entrypoint runs WebSocket -> Kafka ingestion (overridable in compose)
+CMD ["python", "-m", "ingestion.websocket_client"]

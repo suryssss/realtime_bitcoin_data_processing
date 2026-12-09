@@ -1,3 +1,4 @@
+-- Computes 5-minute tumbling VWAP from the watermarked trades_valid_time view/table.
 INSERT INTO `marketpulse`.`market_pulse`.`vwap.5m`
 SELECT
     product_id,
@@ -8,7 +9,7 @@ SELECT
             CAST(price AS DECIMAL(20, 8)) *
             CAST(quantity AS DECIMAL(20, 12))
         ) /
-        SUM(CAST(quantity AS DECIMAL(20, 12)))
+        NULLIF(SUM(CAST(quantity AS DECIMAL(20, 12))), 0)
         AS DECIMAL(20, 8)
     ) AS vwap,
     SUM(CAST(quantity AS DECIMAL(20, 12))) AS total_volume,

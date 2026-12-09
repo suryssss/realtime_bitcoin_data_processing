@@ -97,6 +97,19 @@ class TestTradeValidator(unittest.TestCase):
         self.assertFalse(is_valid)
         self.assertTrue(any("Unsupported product_id" in err for err in errors))
 
+    def test_lowercase_side_rejected_to_match_silver_contract(self):
+        trade = {
+            "trade_id": "12345682",
+            "product_id": "BTC-USD",
+            "price": "65000.00",
+            "quantity": "0.5",
+            "side": "buy",
+            "trade_time": "2026-11-20T10:00:00.000Z"
+        }
+        is_valid, errors = validate_trade(trade, allowed_products={"BTC-USD"})
+        self.assertFalse(is_valid)
+        self.assertTrue(any("side" in err.lower() for err in errors))
+
 
 if __name__ == "__main__":
     unittest.main()

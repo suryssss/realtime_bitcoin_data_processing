@@ -1,51 +1,82 @@
-import os 
+import logging
+import os
+import sys
 from pathlib import Path
+
 from confluent_kafka import Producer
 from confluent_kafka.schema_registry import SchemaRegistryClient
-from confluent_kafka.schema_registry.avro import AvroSerializer  # Fixed import
-from confluent_kafka.serialization import SerializationContext, MessageField
+from confluent_kafka.schema_registry.avro import AvroSerializer
+from confluent_kafka.serialization import MessageField, SerializationContext
 from dotenv import load_dotenv
 
 BASE_DIR = Path(__file__).resolve().parent.parent
+if str(BASE_DIR) not in sys.path:
+    sys.path.insert(0, str(BASE_DIR))
+
 load_dotenv(BASE_DIR / ".env")
 
-# Load Avro schema from schemas/ (plural)
+from ingestion.metrics import (  # noqa: E402
+    KAFKA_DELIVERED,
+    KAFKA_DELIVERY_BY_PRODUCT,
+    KAFKA_DELIVERY_ERRORS,
+)
+
+logger = logging.getLogger("marketpulse-ingestion")
+
+# Load Avro schema from schemas/
 SCHEMA_PATH = BASE_DIR / "schemas" / "trade.avsc"
-with open(SCHEMA_PATH, "r") as file:
+with open(SCHEMA_PATH, "r", encoding="utf-8") as file:
     TRADE_SCHEMA = file.read()
 
 
-def delivery_report(err, msg):
+def delivery_report(err, msg) -> None:
+    """Kafka producer delivery callback updating Prometheus counters and logs."""
+    product_id = "unknown"
+    if msg is not None and msg.key() is not None:
+        raw_key = msg.key()
+        product_id = raw_key.decode("utf-8", errors="replace") if isinstance(raw_key, bytes) else str(raw_key)
+
     if err is not None:
-        print(f"Delivery failed: {err}")
+        KAFKA_DELIVERY_ERRORS.inc()
+        KAFKA_DELIVERY_BY_PRODUCT.labels(product_id=product_id, status="error").inc()
+        logger.error("Kafka delivery failed | product_id=%s | err=%s", product_id, err)
     else:
-        print(
-            f"Message successfully delivered | "
-            f"Topic: {msg.topic()} | "
-            f"Partition: {msg.partition()} | "
-            f"Offset: {msg.offset()}"
+        KAFKA_DELIVERED.inc()
+        KAFKA_DELIVERY_BY_PRODUCT.labels(product_id=product_id, status="delivered").inc()
+        logger.debug(
+            "Message delivered | topic=%s | partition=%s | offset=%s | product_id=%s",
+            msg.topic(),
+            msg.partition(),
+            msg.offset(),
+            product_id,
         )
 
 
-def create_producer():
+def create_producer() -> Producer:
+    """Create a durable, idempotent Confluent Cloud Kafka producer."""
     config = {
         "bootstrap.servers": os.getenv("BOOTSTRAP_SERVERS"),
         "security.protocol": "SASL_SSL",
         "sasl.mechanism": "PLAIN",
         "sasl.username": os.getenv("KAFKA_API_KEY"),
         "sasl.password": os.getenv("KAFKA_API_SECRET"),
-        "client.id": "marketpulse-python-producer"
+        "client.id": "marketpulse-python-producer",
+        "acks": "all",
+        "enable.idempotence": True,
+        "linger.ms": 10,
+        "compression.type": "lz4",
     }
     return Producer(config)
 
 
-def create_avro_serializer():
+def create_avro_serializer() -> AvroSerializer:
+    """Create a Confluent AvroSerializer bound to schemas/trade.avsc."""
     api_key = os.getenv("SCHEMA_REGISTRY_API_KEY") or os.getenv("SCHEMA_REGISTRY_API")
     api_secret = os.getenv("SCHEMA_REGISTRY_API_SECRET") or os.getenv("SCHEMA_REGISTRY_SECRET")
 
     schema_registry_config = {
         "url": os.getenv("SCHEMA_REGISTRY_URL"),
-        "basic.auth.user.info": f"{api_key}:{api_secret}"  # Colon-separated format
+        "basic.auth.user.info": f"{api_key}:{api_secret}",
     }
 
     schema_registry_client = SchemaRegistryClient(schema_registry_config)
@@ -54,33 +85,43 @@ def create_avro_serializer():
         schema_registry_client,
         TRADE_SCHEMA,
         conf={
-            "auto.register.schemas": True
-        }
+            "auto.register.schemas": True,
+        },
     )
 
 
-def publish_trade(producer, serializer, trade):
-    # Serialize Python dictionary to Avro binary format
+def publish_trade(producer: Producer, serializer: AvroSerializer, trade: dict) -> None:
+    """Serialize a validated trade to Confluent Avro wire format and enqueue to Kafka."""
     serialized_value = serializer(
         trade,
-        SerializationContext("trades.raw", MessageField.VALUE)
+        SerializationContext("trades.raw", MessageField.VALUE),
     )
-    
-    producer.produce(
-        topic="trades.raw",
-        key=str(trade["product_id"]),
-        value=serialized_value,  # Pass the Avro serialized bytes
-        callback=delivery_report
-    )
+
+    try:
+        producer.produce(
+            topic="trades.raw",
+            key=str(trade["product_id"]),
+            value=serialized_value,
+            callback=delivery_report,
+        )
+    except BufferError:
+        producer.poll(0.2)
+        producer.produce(
+            topic="trades.raw",
+            key=str(trade["product_id"]),
+            value=serialized_value,
+            callback=delivery_report,
+        )
+
     producer.poll(0)
 
 
 if __name__ == "__main__":
-    print("Bootstrap Server:", bool(os.getenv("BOOTSTRAP_SERVERS")))
-    print("Kafka API Key:", bool(os.getenv("KAFKA_API_KEY")))
-    print("Schema Registry URL:", bool(os.getenv("SCHEMA_REGISTRY_URL")))
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(message)s")
+    logger.info("Bootstrap Server configured: %s", bool(os.getenv("BOOTSTRAP_SERVERS")))
+    logger.info("Kafka API Key configured: %s", bool(os.getenv("KAFKA_API_KEY")))
+    logger.info("Schema Registry URL configured: %s", bool(os.getenv("SCHEMA_REGISTRY_URL")))
 
-    # Quick local test
     prod = create_producer()
     ser = create_avro_serializer()
-    print("Producer and Avro Serializer initialized successfully!")
+    logger.info("Producer and Avro Serializer initialized successfully!")

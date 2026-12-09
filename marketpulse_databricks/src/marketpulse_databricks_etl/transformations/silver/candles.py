@@ -1,8 +1,9 @@
 from pyspark import pipelines as dp
-from pyspark.sql.avro.functions import from_avro
-from pyspark.sql.functions import col, current_timestamp, expr
+from pyspark.sql.functions import col, current_timestamp
 
-# Avro schema matching schemas/candles_1m.avsc
+from marketpulse_databricks.avro_utils import decode_confluent_avro
+
+# Fallback Avro schema matching schemas/candles_1m.avsc
 CANDLES_AVRO_SCHEMA = """{
   "type": "record",
   "name": "candles_1m_value",
@@ -26,9 +27,9 @@ CANDLES_AVRO_SCHEMA = """{
     table_properties={
         "quality": "silver",
         "delta.autoOptimize.optimizeWrite": "true",
-        "delta.autoOptimize.autoCompact": "true"
+        "delta.autoOptimize.autoCompact": "true",
     },
-    cluster_by=["product_id", "window_start"]
+    cluster_by=["product_id", "window_start"],
 )
 # Data Quality Expectations for OHLCV candles
 @dp.expect_or_drop("valid_product_id", "product_id IS NOT NULL AND length(trim(product_id)) > 0")
@@ -41,24 +42,16 @@ def candles():
     # 1. Read raw streaming table from Bronze
     raw_candles = spark.readStream.table("bronze.candles_1m")
 
-    # 2. Guard against nulls, tombstones, and truncated payloads (< 5 bytes)
-    valid_payloads = raw_candles.filter(
-        col("value").isNotNull() & (expr("length(value)") > 5)
+    # 2. Decode Confluent Avro wire payload
+    deserialized = decode_confluent_avro(
+        raw_candles,
+        topic="candles.1m",
+        fallback_schema=CANDLES_AVRO_SCHEMA,
+        output_col="candle",
+        dbutils_obj=dbutils,
     )
 
-    # 3. Strip Confluent 5-byte wire format header
-    unwrapped = valid_payloads.withColumn(
-        "avro_payload",
-        expr("substring(value, 6)")
-    )
-
-    # 4. Deserialize Avro payload
-    deserialized = unwrapped.withColumn(
-        "candle",
-        from_avro(col("avro_payload"), CANDLES_AVRO_SCHEMA, options={"mode": "PERMISSIVE"})
-    )
-
-    # 5. Project typed fields and lineage
+    # 3. Project typed fields and lineage
     typed_candles = deserialized.select(
         col("candle.product_id").cast("string").alias("product_id"),
         col("candle.window_start").alias("window_start"),
@@ -75,13 +68,12 @@ def candles():
         col("offset").alias("kafka_offset"),
         col("timestamp").alias("kafka_timestamp"),
         col("ingested_at").alias("bronze_ingested_at"),
-        current_timestamp().alias("silver_processed_at")
+        current_timestamp().alias("silver_processed_at"),
     )
 
-    # 6. Event-time watermarking & bounded deduplication on composite key
+    # 4. Event-time watermarking & bounded deduplication on composite key
     return (
         typed_candles
         .withWatermark("window_end", "1 hour")
         .dropDuplicatesWithinWatermark(["product_id", "window_start", "window_end"])
     )
-

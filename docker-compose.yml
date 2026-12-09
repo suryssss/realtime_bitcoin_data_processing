@@ -9,9 +9,167 @@ services:
       - .env
     environment:
       - PRODUCTS=${PRODUCTS:-BTC-USD,ETH-USD,SOL-USD}
+      - INGESTION_METRICS_PORT=8000
+    ports:
+      - "8000:8000"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8000/metrics >/dev/null || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
     logging:
       driver: "json-file"
       options:
         max-size: "10m"
         max-file: "3"
 
+  redis:
+    image: redis:7-alpine
+    container_name: marketpulse-redis
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:6379:6379"
+    volumes:
+      - redis_data:/data
+    command: redis-server --appendonly yes
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  marketpulse-redis-consumer:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: marketpulse-redis-consumer
+    command: ["python", "-m", "processing.redis.consumer"]
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      - REDIS_HOST=redis
+      - REDIS_PORT=6379
+      - REDIS_METRICS_PORT=8001
+    ports:
+      - "8001:8001"
+    depends_on:
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8001/metrics >/dev/null || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  redis-exporter:
+    image: oliver006/redis_exporter:latest
+    container_name: marketpulse-redis-exporter
+    restart: unless-stopped
+    environment:
+      - REDIS_ADDR=redis://redis:6379
+    depends_on:
+      redis:
+        condition: service_healthy
+
+  postgres-cdc:
+    image: postgres:16-alpine
+    container_name: marketpulse-postgres-cdc
+    restart: unless-stopped
+    environment:
+      - POSTGRES_DB=${CDC_POSTGRES_DB:-marketpulse_cdc}
+      - POSTGRES_USER=${CDC_POSTGRES_USER:-marketpulse}
+      - POSTGRES_PASSWORD=${CDC_POSTGRES_PASSWORD:-marketpulse}
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - postgres_cdc_data:/var/lib/postgresql/data
+      - ./processing/postgres/schema_cdc.sql:/docker-entrypoint-initdb.d/01_schema_cdc.sql:ro
+    command: ["postgres", "-c", "wal_level=logical"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${CDC_POSTGRES_USER:-marketpulse} -d ${CDC_POSTGRES_DB:-marketpulse_cdc}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  marketpulse-postgres-consumer:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: marketpulse-postgres-consumer
+    command: ["python", "-m", "processing.postgres.consumer"]
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      - POSTGRES_METRICS_PORT=8002
+    ports:
+      - "8002:8002"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8002/metrics >/dev/null || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: marketpulse-prometheus
+    restart: unless-stopped
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./monitoring/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.path=/prometheus"
+    depends_on:
+      - marketpulse-ingestion
+      - marketpulse-redis-consumer
+      - marketpulse-postgres-consumer
+      - redis-exporter
+
+  grafana:
+    image: grafana/grafana:latest
+    container_name: marketpulse-grafana
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    environment:
+      - GF_SECURITY_ADMIN_USER=${GRAFANA_ADMIN_USER:-admin}
+      - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_ADMIN_PASSWORD:-admin}
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    depends_on:
+      - prometheus
+
+volumes:
+  prometheus_data:
+  grafana_data:
+  redis_data:
+  postgres_cdc_data:

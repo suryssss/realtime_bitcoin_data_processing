@@ -19,9 +19,9 @@ from pyspark.sql.functions import (
     table_properties={
         "quality": "gold",
         "delta.autoOptimize.optimizeWrite": "true",
-        "delta.autoOptimize.autoCompact": "true"
+        "delta.autoOptimize.autoCompact": "true",
     },
-    cluster_by=["product_id", "window_start"]
+    cluster_by=["product_id", "window_start"],
 )
 def market_metrics():
 
@@ -33,7 +33,7 @@ def market_metrics():
         silver_trades
         .groupBy(
             window("trade_time", "1 hour"),
-            "product_id"
+            "product_id",
         )
         .agg(
             # OHLC Price Dynamics
@@ -53,7 +53,7 @@ def market_metrics():
         )
     )
 
-    # 3. Derive VWAP and Order Flow Ratios
+    # 3. Derive VWAP and Order Flow Ratios safely
     return (
         metrics
         .select(
@@ -64,14 +64,17 @@ def market_metrics():
             col("high_price"),
             col("low_price"),
             col("close_price"),
-            _round(col("total_turnover") / col("total_volume"), 8).alias("vwap"),
+            when(col("total_volume") > 0, _round(col("total_turnover") / col("total_volume"), 8))
+            .otherwise(0)
+            .alias("vwap"),
             col("total_volume"),
             col("total_turnover"),
             col("total_trades"),
             col("buy_volume"),
             col("sell_volume"),
-            _round(col("buy_volume") / col("total_volume"), 4).alias("buy_ratio"),
-            current_timestamp().alias("gold_updated_at")
+            when(col("total_volume") > 0, _round(col("buy_volume") / col("total_volume"), 4))
+            .otherwise(0.5)
+            .alias("buy_ratio"),
+            current_timestamp().alias("gold_updated_at"),
         )
     )
-

@@ -13,38 +13,47 @@ from pyspark.sql.functions import (
 
 @dp.materialized_view(
     name="gold.volume_analysis",
-    table_properties={"quality": "gold"}
+    table_properties={"quality": "gold"},
+    cluster_by=["product_id", "window_start"],
 )
 def volume_analysis():
 
     # 1. Read cleaned trades from Silver
     trades = spark.read.table("silver.trades")
+    notional_usd = col("price") * col("quantity")
 
-    # 2. Segment volume into trade size tiers (Retail vs Whale) over 1-hour windows
+    # 2. Segment volume into USD-notional trade size tiers over 1-hour windows
     return (
         trades
+        .withColumn("notional_usd", notional_usd)
         .groupBy(
             window("trade_time", "1 hour"),
-            "product_id"
+            "product_id",
         )
         .agg(
             # Total volume and trade activity
             _sum("quantity").alias("total_volume"),
             count("trade_id").alias("total_trades"),
-            _round(_sum("quantity") / count("trade_id"), 8).alias("avg_trade_size"),
+            when(count("trade_id") > 0, _round(_sum("quantity") / count("trade_id"), 8))
+            .otherwise(0)
+            .alias("avg_trade_size"),
             _max("quantity").alias("max_single_trade_size"),
 
-            # Retail Tier (< 0.1 BTC)
-            _sum(when(col("quantity") < 0.1, col("quantity")).otherwise(0)).alias("retail_volume"),
-            count(when(col("quantity") < 0.1, 1)).alias("retail_trade_count"),
+            # Retail Tier (< $10,000 USD notional)
+            _sum(when(col("notional_usd") < 10000, col("quantity")).otherwise(0)).alias("retail_volume"),
+            count(when(col("notional_usd") < 10000, 1)).alias("retail_trade_count"),
 
-            # Mid-tier (0.1 to 1.0 BTC)
-            _sum(when((col("quantity") >= 0.1) & (col("quantity") < 1.0), col("quantity")).otherwise(0)).alias("medium_volume"),
-            count(when((col("quantity") >= 0.1) & (col("quantity") < 1.0), 1)).alias("medium_trade_count"),
+            # Mid-tier ($10,000 to < $100,000 USD notional)
+            _sum(
+                when((col("notional_usd") >= 10000) & (col("notional_usd") < 100000), col("quantity")).otherwise(0)
+            ).alias("medium_volume"),
+            count(
+                when((col("notional_usd") >= 10000) & (col("notional_usd") < 100000), 1)
+            ).alias("medium_trade_count"),
 
-            # Whale Tier (>= 1.0 BTC)
-            _sum(when(col("quantity") >= 1.0, col("quantity")).otherwise(0)).alias("whale_volume"),
-            count(when(col("quantity") >= 1.0, 1)).alias("whale_trade_count"),
+            # Whale Tier (>= $100,000 USD notional)
+            _sum(when(col("notional_usd") >= 100000, col("quantity")).otherwise(0)).alias("whale_volume"),
+            count(when(col("notional_usd") >= 100000, 1)).alias("whale_trade_count"),
         )
         .select(
             col("window.start").alias("window_start"),
@@ -60,8 +69,9 @@ def volume_analysis():
             col("medium_trade_count"),
             col("whale_volume"),
             col("whale_trade_count"),
-            _round(col("whale_volume") / col("total_volume"), 4).alias("whale_volume_ratio"),
-            current_timestamp().alias("gold_updated_at")
+            when(col("total_volume") > 0, _round(col("whale_volume") / col("total_volume"), 4))
+            .otherwise(0)
+            .alias("whale_volume_ratio"),
+            current_timestamp().alias("gold_updated_at"),
         )
     )
-

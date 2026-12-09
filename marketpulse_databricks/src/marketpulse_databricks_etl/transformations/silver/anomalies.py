@@ -1,8 +1,9 @@
 from pyspark import pipelines as dp
-from pyspark.sql.avro.functions import from_avro
-from pyspark.sql.functions import col, current_timestamp, expr, to_timestamp
+from pyspark.sql.functions import col, current_timestamp, to_timestamp
 
-# Avro schema matching schemas/trades_anomalies.avsc
+from marketpulse_databricks.avro_utils import decode_confluent_avro
+
+# Fallback Avro schema matching schemas/trades_anomalies.avsc
 ANOMALIES_AVRO_SCHEMA = """{
   "type": "record",
   "name": "trades_anomalies_sink_value",
@@ -25,9 +26,9 @@ ANOMALIES_AVRO_SCHEMA = """{
     table_properties={
         "quality": "silver",
         "delta.autoOptimize.optimizeWrite": "true",
-        "delta.autoOptimize.autoCompact": "true"
+        "delta.autoOptimize.autoCompact": "true",
     },
-    cluster_by=["product_id", "trade_time"]
+    cluster_by=["product_id", "trade_time"],
 )
 # Data Quality Expectations for Anomalous / Large Trades
 @dp.expect_or_drop("valid_trade_id", "trade_id IS NOT NULL AND length(trim(trade_id)) > 0")
@@ -42,24 +43,16 @@ def anomalies():
     # 1. Read raw streaming table from Bronze
     raw_anomalies = spark.readStream.table("bronze.trades_anomalies")
 
-    # 2. Guard against nulls, tombstones, and truncated payloads (< 5 bytes)
-    valid_payloads = raw_anomalies.filter(
-        col("value").isNotNull() & (expr("length(value)") > 5)
+    # 2. Decode Confluent Avro wire payload
+    deserialized = decode_confluent_avro(
+        raw_anomalies,
+        topic="trades_anomalies_sink",
+        fallback_schema=ANOMALIES_AVRO_SCHEMA,
+        output_col="anomaly",
+        dbutils_obj=dbutils,
     )
 
-    # 3. Strip Confluent 5-byte wire format header
-    unwrapped = valid_payloads.withColumn(
-        "avro_payload",
-        expr("substring(value, 6)")
-    )
-
-    # 4. Deserialize Avro payload
-    deserialized = unwrapped.withColumn(
-        "anomaly",
-        from_avro(col("avro_payload"), ANOMALIES_AVRO_SCHEMA, options={"mode": "PERMISSIVE"})
-    )
-
-    # 5. Project typed fields and lineage
+    # 3. Project typed fields and lineage
     typed_anomalies = deserialized.select(
         col("anomaly.trade_id").cast("string").alias("trade_id"),
         col("anomaly.product_id").cast("string").alias("product_id"),
@@ -75,13 +68,12 @@ def anomalies():
         col("offset").alias("kafka_offset"),
         col("timestamp").alias("kafka_timestamp"),
         col("ingested_at").alias("bronze_ingested_at"),
-        current_timestamp().alias("silver_processed_at")
+        current_timestamp().alias("silver_processed_at"),
     )
 
-    # 6. Event-time watermarking & bounded deduplication by trade_id
+    # 4. Event-time watermarking & bounded deduplication per (product_id, trade_id)
     return (
         typed_anomalies
         .withWatermark("trade_time", "1 hour")
-        .dropDuplicatesWithinWatermark(["trade_id"])
+        .dropDuplicatesWithinWatermark(["product_id", "trade_id"])
     )
-

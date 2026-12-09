@@ -12,9 +12,9 @@ from pyspark.sql.functions import (
     table_properties={
         "quality": "gold",
         "delta.autoOptimize.optimizeWrite": "true",
-        "delta.autoOptimize.autoCompact": "true"
+        "delta.autoOptimize.autoCompact": "true",
     },
-    cluster_by=["product_id", "window_start"]
+    cluster_by=["product_id", "window_start"],
 )
 def price_analysis():
 
@@ -37,11 +37,21 @@ def price_analysis():
 
             # Price spread and volatility (spread in basis points)
             (col("high_price") - col("low_price")).alias("price_spread"),
-            _round(((col("high_price") - col("low_price")) / col("open_price")) * 10000, 2).alias("spread_bps"),
+            when(
+                col("open_price") > 0,
+                _round(((col("high_price") - col("low_price")) / col("open_price")) * 10000, 2),
+            )
+            .otherwise(0)
+            .alias("spread_bps"),
 
             # Net price change and percent return
             (col("close_price") - col("open_price")).alias("price_change"),
-            _round(((col("close_price") - col("open_price")) / col("open_price")) * 100, 4).alias("price_change_pct"),
+            when(
+                col("open_price") > 0,
+                _round(((col("close_price") - col("open_price")) / col("open_price")) * 100, 4),
+            )
+            .otherwise(0)
+            .alias("price_change_pct"),
 
             # Candle classification for dashboard visual rendering
             when(col("close_price") > col("open_price"), "BULLISH")
@@ -54,7 +64,6 @@ def price_analysis():
             .otherwise(0)
             .alias("avg_trade_size"),
 
-            current_timestamp().alias("gold_updated_at")
+            current_timestamp().alias("gold_updated_at"),
         )
     )
-

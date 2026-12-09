@@ -1,0 +1,115 @@
+{
+  "annotations": {
+    "list": []
+  },
+  "editable": true,
+  "fiscalYearStartMonth": 0,
+  "graphTooltip": 1,
+  "id": null,
+  "links": [],
+  "liveNow": false,
+  "panels": [
+    {
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [
+            { "options": { "0": { "color": "red", "text": "DISCONNECTED" }, "1": { "color": "green", "text": "CONNECTED" } }, "type": "value" }
+          ]
+        }
+      },
+      "gridPos": { "h": 4, "w": 6, "x": 0, "y": 0 },
+      "id": 1,
+      "title": "WebSocket Status",
+      "type": "stat",
+      "targets": [{ "expr": "marketpulse_ws_connected", "refId": "A" }]
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [
+            { "options": { "0": { "color": "red", "text": "DOWN" }, "1": { "color": "green", "text": "UP" } }, "type": "value" }
+          ]
+        }
+      },
+      "gridPos": { "h": 4, "w": 6, "x": 6, "y": 0 },
+      "id": 2,
+      "title": "Redis Consumer Status",
+      "type": "stat",
+      "targets": [{ "expr": "marketpulse_redis_consumer_up", "refId": "A" }]
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": { "defaults": { "unit": "s" } },
+      "gridPos": { "h": 4, "w": 6, "x": 12, "y": 0 },
+      "id": 3,
+      "title": "WebSocket Feed Staleness",
+      "type": "stat",
+      "targets": [{ "expr": "time() - marketpulse_last_message_timestamp_seconds", "refId": "A" }]
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": { "defaults": { "unit": "short" } },
+      "gridPos": { "h": 4, "w": 6, "x": 18, "y": 0 },
+      "id": 4,
+      "title": "WebSocket Reconnections",
+      "type": "stat",
+      "targets": [{ "expr": "marketpulse_ws_reconnections_total", "refId": "A" }]
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": { "defaults": { "unit": "ops" } },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 4 },
+      "id": 5,
+      "title": "Ingested Trades/sec by Product & Status",
+      "type": "timeseries",
+      "targets": [{ "expr": "sum by (product_id, status) (rate(marketpulse_trades_by_product_total[1m]))", "legendFormat": "{{product_id}} ({{status}})", "refId": "A" }]
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": { "defaults": { "unit": "ops" } },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 4 },
+      "id": 6,
+      "title": "Kafka Delivery Rate vs Errors",
+      "type": "timeseries",
+      "targets": [
+        { "expr": "rate(marketpulse_kafka_messages_delivered_total[1m])", "legendFormat": "delivered", "refId": "A" },
+        { "expr": "rate(marketpulse_kafka_delivery_errors_total[1m])", "legendFormat": "delivery_errors", "refId": "B" },
+        { "expr": "rate(marketpulse_kafka_publish_errors_total[1m])", "legendFormat": "publish_errors", "refId": "C" }
+      ]
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": { "defaults": { "unit": "ops" } },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 12 },
+      "id": 7,
+      "title": "Redis Consumer Writes vs Stale Skips",
+      "type": "timeseries",
+      "targets": [
+        { "expr": "sum by (topic) (rate(marketpulse_redis_writes_total[1m]))", "legendFormat": "writes ({{topic}})", "refId": "A" },
+        { "expr": "sum by (topic, layer) (rate(marketpulse_redis_stale_skipped_total[1m]))", "legendFormat": "stale {{layer}} ({{topic}})", "refId": "B" },
+        { "expr": "sum by (topic) (rate(marketpulse_redis_decode_errors_total[1m]))", "legendFormat": "decode_errors ({{topic}})", "refId": "C" }
+      ]
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": { "defaults": { "unit": "s" } },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 12 },
+      "id": 8,
+      "title": "Redis Flush Latency (p50 / p95)",
+      "type": "timeseries",
+      "targets": [
+        { "expr": "histogram_quantile(0.50, sum(rate(marketpulse_redis_flush_duration_seconds_bucket[1m])) by (le))", "legendFormat": "p50", "refId": "A" },
+        { "expr": "histogram_quantile(0.95, sum(rate(marketpulse_redis_flush_duration_seconds_bucket[1m])) by (le))", "legendFormat": "p95", "refId": "B" }
+      ]
+    }
+  ],
+  "refresh": "5s",
+  "schemaVersion": 39,
+  "tags": ["marketpulse", "kafka", "redis"],
+  "time": { "from": "now-15m", "to": "now" },
+  "title": "MarketPulse Streaming Pipeline",
+  "uid": "marketpulse-pipeline"
+}
+

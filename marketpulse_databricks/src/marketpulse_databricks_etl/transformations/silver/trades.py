@@ -1,8 +1,9 @@
 from pyspark import pipelines as dp
-from pyspark.sql.avro.functions import from_avro
-from pyspark.sql.functions import col, current_timestamp, expr, to_timestamp
+from pyspark.sql.functions import col, current_timestamp, to_timestamp
 
-# Avro schema matching schemas/trade.avsc
+from marketpulse_databricks.avro_utils import decode_confluent_avro
+
+# Fallback Avro schema matching schemas/trade.avsc
 TRADE_AVRO_SCHEMA = """{
   "type": "record",
   "name": "Trade",
@@ -24,9 +25,9 @@ TRADE_AVRO_SCHEMA = """{
     table_properties={
         "quality": "silver",
         "delta.autoOptimize.optimizeWrite": "true",
-        "delta.autoOptimize.autoCompact": "true"
+        "delta.autoOptimize.autoCompact": "true",
     },
-    cluster_by=["product_id", "trade_time"]
+    cluster_by=["product_id", "trade_time"],
 )
 # Data Quality Expectations: Invalid or unparseable records are dropped and logged in DLT metrics
 @dp.expect_or_drop("valid_trade_id", "trade_id IS NOT NULL AND length(trim(trade_id)) > 0")
@@ -40,29 +41,21 @@ def trades():
     # 1. Read raw streaming table from Bronze
     raw_trades = spark.readStream.table("bronze.trades_raw")
 
-    # 2. Guard against nulls, tombstones, and truncated payloads (< 5 bytes)
-    valid_payloads = raw_trades.filter(
-        col("value").isNotNull() & (expr("length(value)") > 5)
+    # 2. Decode Confluent Avro wire payload (Schema Registry if configured, else 5-byte strip fallback)
+    deserialized = decode_confluent_avro(
+        raw_trades,
+        topic="trades.raw",
+        fallback_schema=TRADE_AVRO_SCHEMA,
+        output_col="trade",
+        dbutils_obj=dbutils,
     )
 
-    # 3. Strip Confluent 5-byte wire format header (1 magic byte + 4 bytes schema ID)
-    unwrapped = valid_payloads.withColumn(
-        "avro_payload",
-        expr("substring(value, 6)")
-    )
-
-    # 4. Deserialize Avro payload (PERMISSIVE mode: bad records produce NULL struct)
-    deserialized = unwrapped.withColumn(
-        "trade",
-        from_avro(col("avro_payload"), TRADE_AVRO_SCHEMA, options={"mode": "PERMISSIVE"})
-    )
-
-    # 5. Project, cast types, and preserve lineage metadata
+    # 3. Project, cast types matching Flink decimal precision, and preserve lineage metadata
     typed_trades = deserialized.select(
         col("trade.trade_id").cast("string").alias("trade_id"),
         col("trade.product_id").cast("string").alias("product_id"),
-        col("trade.price").cast("decimal(18, 8)").alias("price"),
-        col("trade.quantity").cast("decimal(18, 8)").alias("quantity"),
+        col("trade.price").cast("decimal(20, 8)").alias("price"),
+        col("trade.quantity").cast("decimal(20, 12)").alias("quantity"),
         col("trade.side").cast("string").alias("side"),
         to_timestamp(col("trade.trade_time")).alias("trade_time"),
         col("trade.exchange").cast("string").alias("exchange"),
@@ -72,14 +65,12 @@ def trades():
         col("offset").alias("kafka_offset"),
         col("timestamp").alias("kafka_timestamp"),
         col("ingested_at").alias("bronze_ingested_at"),
-        current_timestamp().alias("silver_processed_at")
+        current_timestamp().alias("silver_processed_at"),
     )
 
-    # 6. Event-time watermarking & bounded deduplication
-    # Note: 1-hour horizon bounds state store memory while deduplicating live retries
+    # 4. Event-time watermarking & bounded deduplication per (product_id, trade_id)
     return (
         typed_trades
         .withWatermark("trade_time", "1 hour")
-        .dropDuplicatesWithinWatermark(["trade_id"])
+        .dropDuplicatesWithinWatermark(["product_id", "trade_id"])
     )
-
