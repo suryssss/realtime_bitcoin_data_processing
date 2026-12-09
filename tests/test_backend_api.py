@@ -36,9 +36,14 @@ class _FakeAsyncPool:
                     rows = list(pool.rows_by_query.get("trades_recent", []))
                 elif "from anomalies" in sql_lower:
                     rows = list(pool.rows_by_query.get("anomalies", []))
+                elif "from product_configs" in sql_lower or "update product_configs" in sql_lower:
+                    rows = list(pool.rows_by_query.get("product_configs", []))
+                elif "from alert_rules" in sql_lower or "into alert_rules" in sql_lower:
+                    rows = list(pool.rows_by_query.get("alert_rules", []))
                 else:
                     rows = []
                 cur.fetchall = AsyncMock(return_value=rows)
+                cur.fetchone = AsyncMock(return_value=rows[0] if rows else None)
                 return cur
 
         yield _Conn()
@@ -82,6 +87,7 @@ class TestBackendAPI(unittest.TestCase):
 
         with (
             patch("backend.main.create_pg_pool", return_value=fake_pool),
+            patch("backend.main.create_cdc_pool", return_value=fake_pool),
             patch("backend.main.create_redis_client", return_value=fake_redis),
         ):
             app = create_app()

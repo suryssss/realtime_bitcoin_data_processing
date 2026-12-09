@@ -14,6 +14,8 @@ COPY backend/requirements.txt ./backend/requirements.txt
 RUN pip install --no-cache-dir -r backend/requirements.txt
 
 COPY backend/ ./backend/
+COPY processing/__init__.py ./processing/__init__.py
+COPY processing/common/ ./processing/common/
 
 RUN useradd -m -u 1000 appuser && chown -R appuser:appuser /app
 USER appuser

@@ -5,7 +5,7 @@ import redis.asyncio as aioredis
 from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
 
-from backend.config import REDIS_CONFIG, get_analytics_dsn
+from backend.config import REDIS_CONFIG, get_analytics_dsn, get_cdc_dsn
 
 
 def create_pg_pool() -> AsyncConnectionPool:
@@ -14,6 +14,18 @@ def create_pg_pool() -> AsyncConnectionPool:
         conninfo=get_analytics_dsn(),
         min_size=1,
         max_size=10,
+        open=False,
+        kwargs={"autocommit": True, "row_factory": dict_row},
+        check=AsyncConnectionPool.check_connection,
+    )
+
+
+def create_cdc_pool() -> AsyncConnectionPool:
+    """Create an async psycopg connection pool for the local CDC operational database."""
+    return AsyncConnectionPool(
+        conninfo=get_cdc_dsn(),
+        min_size=0,
+        max_size=5,
         open=False,
         kwargs={"autocommit": True, "row_factory": dict_row},
         check=AsyncConnectionPool.check_connection,

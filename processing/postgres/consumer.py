@@ -24,6 +24,7 @@ from processing.common.kafka_avro import (  # noqa: E402
     TransientDecoderError,
     commit_stored_offsets,
 )
+from processing.common.tracing import init_tracing, start_linked_consumer_span  # noqa: E402
 from processing.postgres.config import (  # noqa: E402
     CONSUMER_AUTO_COMMIT_INTERVAL_MS,
     CONSUMER_AUTO_OFFSET_RESET,
@@ -242,6 +243,8 @@ class PostgresSinkConsumer:
         self._period_written = 0
         self._period_errors = 0
         self._last_prune = time.monotonic()
+        self._tracer = init_tracing("marketpulse-postgres-consumer")
+        self._last_batch_headers: list[Any] | None = None
 
     def _ensure_connection(self) -> psycopg.Connection:
         if self._conn is None or self._conn.closed:
@@ -305,6 +308,9 @@ class PostgresSinkConsumer:
             stats["consumed"] += 1
             batch_offsets[tp_key] = next_offset
             POSTGRES_MESSAGES_CONSUMED.labels(topic=topic).inc()
+            msg_headers = msg.headers() if hasattr(msg, "headers") else None
+            if msg_headers:
+                self._last_batch_headers = msg_headers
             table_batches[table_name][pk] = row
 
         return table_batches, batch_offsets, stats
@@ -320,21 +326,28 @@ class PostgresSinkConsumer:
         started = time.perf_counter()
         conn = self._ensure_connection()
         total_rows = 0
-        try:
-            with conn.cursor() as cur:
-                for table_name, rows in non_empty.items():
-                    cur.executemany(TABLE_SQL[table_name], rows)
-                    count = len(rows)
-                    total_rows += count
-                    POSTGRES_ROWS_WRITTEN.labels(table=table_name).inc(count)
-            conn.commit()
-        except Exception:
+        with start_linked_consumer_span(
+            self._tracer,
+            "postgres.upsert_batch",
+            msg_headers=self._last_batch_headers,
+            attributes={"db.system": "postgresql", "db.tables": len(non_empty)},
+        ):
             try:
-                if not conn.closed:
-                    conn.rollback()
+                with conn.cursor() as cur:
+                    for table_name, rows in non_empty.items():
+                        cur.executemany(TABLE_SQL[table_name], rows)
+                        count = len(rows)
+                        total_rows += count
+                        POSTGRES_ROWS_WRITTEN.labels(table=table_name).inc(count)
+                conn.commit()
             except Exception:
-                pass
-            raise
+                try:
+                    if not conn.closed:
+                        conn.rollback()
+                except Exception:
+                    pass
+                raise
+        self._last_batch_headers = None
 
         POSTGRES_FLUSH_DURATION.observe(time.perf_counter() - started)
         return total_rows

@@ -1,0 +1,29 @@
+{
+  "name": "marketpulse-postgres-cdc-connector",
+  "config": {
+    "connector.class": "io.debezium.connector.postgresql.PostgresConnector",
+    "tasks.max": "1",
+    "database.hostname": "postgres-cdc",
+    "database.port": "5432",
+    "database.user": "marketpulse",
+    "database.password": "marketpulse",
+    "database.dbname": "marketpulse_cdc",
+    "topic.prefix": "cdc.marketpulse",
+    "schema.include.list": "public",
+    "table.include.list": "public.product_configs,public.alert_rules",
+    "plugin.name": "pgoutput",
+    "slot.name": "marketpulse_cdc_slot",
+    "publication.name": "marketpulse_cdc_pub",
+    "publication.autocreate.mode": "filtered",
+    "topic.creation.enable": "true",
+    "topic.creation.default.replication.factor": "3",
+    "topic.creation.default.partitions": "1",
+    "tombstones.on.delete": "true",
+    "decimal.handling.mode": "double",
+    "key.converter": "org.apache.kafka.connect.json.JsonConverter",
+    "value.converter": "org.apache.kafka.connect.json.JsonConverter",
+    "key.converter.schemas.enable": "false",
+    "value.converter.schemas.enable": "false"
+  }
+}
+

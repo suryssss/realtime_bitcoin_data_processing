@@ -10,6 +10,7 @@ services:
     environment:
       - PRODUCTS=${PRODUCTS:-BTC-USD,ETH-USD,SOL-USD}
       - INGESTION_METRICS_PORT=8000
+      - OTEL_EXPORTER_OTLP_ENDPOINT=http://tempo:4317
     ports:
       - "8000:8000"
     healthcheck:
@@ -57,6 +58,7 @@ services:
       - REDIS_HOST=redis
       - REDIS_PORT=6379
       - REDIS_METRICS_PORT=8001
+      - OTEL_EXPORTER_OTLP_ENDPOINT=http://tempo:4317
     ports:
       - "8001:8001"
     depends_on:
@@ -120,6 +122,7 @@ services:
       - .env
     environment:
       - POSTGRES_METRICS_PORT=8002
+      - OTEL_EXPORTER_OTLP_ENDPOINT=http://tempo:4317
     ports:
       - "8002:8002"
     healthcheck:
@@ -145,6 +148,9 @@ services:
     environment:
       - REDIS_HOST=redis
       - REDIS_PORT=6379
+      - CDC_POSTGRES_HOST=postgres-cdc
+      - CDC_POSTGRES_PORT=5432
+      - OTEL_EXPORTER_OTLP_ENDPOINT=http://tempo:4317
     ports:
       - "8080:8080"
     depends_on:
@@ -215,9 +221,67 @@ services:
       - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
     depends_on:
       - prometheus
+      - tempo
+
+  tempo:
+    image: grafana/tempo:latest
+    container_name: marketpulse-tempo
+    restart: unless-stopped
+    command: ["-config.file=/etc/tempo.yaml"]
+    ports:
+      - "3200:3200"
+      - "4317:4317"
+    volumes:
+      - ./monitoring/tempo/tempo.yaml:/etc/tempo.yaml:ro
+      - tempo_data:/var/tempo
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  debezium:
+    image: quay.io/debezium/connect:2.7
+    container_name: marketpulse-debezium
+    profiles: ["cdc"]
+    restart: unless-stopped
+    ports:
+      - "8083:8083"
+    env_file:
+      - .env
+    environment:
+      - BOOTSTRAP_SERVERS=${BOOTSTRAP_SERVERS}
+      - GROUP_ID=marketpulse-debezium-connect
+      - CONFIG_STORAGE_TOPIC=marketpulse_connect_configs
+      - OFFSET_STORAGE_TOPIC=marketpulse_connect_offsets
+      - STATUS_STORAGE_TOPIC=marketpulse_connect_statuses
+      - CONNECT_CONFIG_STORAGE_REPLICATION_FACTOR=3
+      - CONNECT_OFFSET_STORAGE_REPLICATION_FACTOR=3
+      - CONNECT_STATUS_STORAGE_REPLICATION_FACTOR=3
+      - CONNECT_TOPIC_CREATION_ENABLE=true
+      - CONNECT_TOPIC_CREATION_DEFAULT_REPLICATION_FACTOR=3
+      - CONNECT_TOPIC_CREATION_DEFAULT_PARTITIONS=1
+      - CONNECT_SECURITY_PROTOCOL=SASL_SSL
+      - CONNECT_SASL_MECHANISM=PLAIN
+      - CONNECT_SASL_JAAS_CONFIG=org.apache.kafka.common.security.plain.PlainLoginModule required username="${KAFKA_API_KEY}" password="${KAFKA_API_SECRET}";
+      - CONNECT_PRODUCER_SECURITY_PROTOCOL=SASL_SSL
+      - CONNECT_PRODUCER_SASL_MECHANISM=PLAIN
+      - CONNECT_PRODUCER_SASL_JAAS_CONFIG=org.apache.kafka.common.security.plain.PlainLoginModule required username="${KAFKA_API_KEY}" password="${KAFKA_API_SECRET}";
+      - CONNECT_CONSUMER_SECURITY_PROTOCOL=SASL_SSL
+      - CONNECT_CONSUMER_SASL_MECHANISM=PLAIN
+      - CONNECT_CONSUMER_SASL_JAAS_CONFIG=org.apache.kafka.common.security.plain.PlainLoginModule required username="${KAFKA_API_KEY}" password="${KAFKA_API_SECRET}";
+    depends_on:
+      postgres-cdc:
+        condition: service_healthy
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
 
 volumes:
   prometheus_data:
   grafana_data:
   redis_data:
   postgres_cdc_data:
+  tempo_data:

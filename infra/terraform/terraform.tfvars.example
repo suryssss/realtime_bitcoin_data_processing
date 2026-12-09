@@ -1,0 +1,15 @@
+confluent_kafka_cluster_id    = "lkc-xxxxxx"
+confluent_kafka_rest_endpoint = "https://pkc-xxxxx.us-east-2.aws.confluent.cloud:443"
+bootstrap_servers             = "pkc-xxxxx.us-east-2.aws.confluent.cloud:9092"
+kafka_api_key                 = "YOUR_KAFKA_API_KEY"
+kafka_api_secret              = "YOUR_KAFKA_API_SECRET"
+
+schema_registry_cluster_id    = "lsrc-xxxxxx"
+schema_registry_rest_endpoint = "https://psrc-xxxxx.us-east-2.aws.confluent.cloud"
+schema_registry_api_key       = "YOUR_SCHEMA_REGISTRY_API_KEY"
+schema_registry_api_secret    = "YOUR_SCHEMA_REGISTRY_API_SECRET"
+
+databricks_host         = "https://dbc-4cc5c7f9-4515.cloud.databricks.com"
+databricks_token        = "YOUR_DATABRICKS_TOKEN"
+databricks_secret_scope = "marketpulse"
+

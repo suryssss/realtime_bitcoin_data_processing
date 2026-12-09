@@ -7,7 +7,7 @@ load_dotenv(BASE_DIR / ".env")
 
 
 def get_analytics_dsn() -> str:
-    """Resolve Postgres connection DSN (prefers NEON_DATABASE_URL / DATABASE_URL)."""
+    """Resolve Neon/analytics Postgres connection DSN."""
     dsn = os.getenv("NEON_DATABASE_URL") or os.getenv("DATABASE_URL")
     if dsn:
         return dsn.strip()
@@ -17,6 +17,20 @@ def get_analytics_dsn() -> str:
     dbname = os.getenv("POSTGRES_DB", "marketpulse")
     user = os.getenv("POSTGRES_USER", "marketpulse")
     password = os.getenv("POSTGRES_PASSWORD", "marketpulse")
+    return f"postgresql://{user}:{password}@{host}:{port}/{dbname}"
+
+
+def get_cdc_dsn() -> str:
+    """Resolve local operational/CDC Postgres connection DSN."""
+    dsn = os.getenv("CDC_DATABASE_URL")
+    if dsn:
+        return dsn.strip()
+
+    host = os.getenv("CDC_POSTGRES_HOST", "localhost")
+    port = os.getenv("CDC_POSTGRES_PORT", "5432")
+    dbname = os.getenv("CDC_POSTGRES_DB", "marketpulse_cdc")
+    user = os.getenv("CDC_POSTGRES_USER", "marketpulse")
+    password = os.getenv("CDC_POSTGRES_PASSWORD", "marketpulse")
     return f"postgresql://{user}:{password}@{host}:{port}/{dbname}"
 
 

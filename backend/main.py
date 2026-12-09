@@ -17,11 +17,13 @@ if sys.platform == "win32":
     asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
 
 from backend.config import CORS_ORIGINS  # noqa: E402
-from backend.db import create_pg_pool, create_redis_client  # noqa: E402
+from backend.db import create_cdc_pool, create_pg_pool, create_redis_client  # noqa: E402
 from backend.metrics import API_REQUEST_DURATION, API_REQUESTS_TOTAL  # noqa: E402
+from backend.routes.config import router as config_router  # noqa: E402
 from backend.routes.health import router as health_router  # noqa: E402
 from backend.routes.market import router as market_router  # noqa: E402
 from backend.routes.ws import router as ws_router  # noqa: E402
+from processing.common.tracing import init_tracing  # noqa: E402
 
 logging.basicConfig(
     level=os.getenv("LOG_LEVEL", "INFO").upper(),
@@ -33,17 +35,21 @@ logger = logging.getLogger("marketpulse-api")
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     pg_pool = create_pg_pool()
+    cdc_pool = create_cdc_pool()
     redis_client = create_redis_client()
     await pg_pool.open(wait=False)
+    await cdc_pool.open(wait=False)
 
     app.state.pg_pool = pg_pool
+    app.state.cdc_pool = cdc_pool
     app.state.redis = redis_client
-    logger.info("FastAPI backend initialized (Redis + PostgreSQL pool ready)")
+    logger.info("FastAPI backend initialized (Redis + Neon + CDC pool ready)")
 
     try:
         yield
     finally:
         await redis_client.aclose()
+        await cdc_pool.close()
         await pg_pool.close()
         logger.info("FastAPI backend resources closed")
 
@@ -88,7 +94,18 @@ def create_app() -> FastAPI:
 
     app.include_router(health_router)
     app.include_router(market_router)
+    app.include_router(config_router)
     app.include_router(ws_router)
+
+    init_tracing("marketpulse-backend")
+    if os.getenv("OTEL_EXPORTER_OTLP_ENDPOINT", "").strip():
+        try:
+            from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
+
+            FastAPIInstrumentor.instrument_app(app)
+        except Exception as exc:
+            logger.warning("FastAPI OpenTelemetry instrumentation skipped: %s", exc)
+
     return app
 
 

@@ -23,6 +23,7 @@ from processing.common.kafka_avro import (  # noqa: E402
     TransientDecoderError,
     commit_stored_offsets,
 )
+from processing.common.tracing import init_tracing, start_linked_consumer_span  # noqa: E402
 
 from processing.redis.config import (  # noqa: E402
     CONSUMER_AUTO_COMMIT_INTERVAL_MS,
@@ -202,6 +203,8 @@ class MarketStateConsumer:
 
         self._update_script = redis_client.register_script(UPDATE_IF_NEWER_LUA)
         self.latest_order_cache: dict[str, tuple[int, int]] = {}
+        self._tracer = init_tracing("marketpulse-redis-consumer")
+        self._last_batch_headers: list[Any] | None = None
 
         self._period_start = time.monotonic()
         self._period_consumed = 0
@@ -272,6 +275,9 @@ class MarketStateConsumer:
             stats["consumed"] += 1
             batch_offsets[tp_key] = next_offset
             REDIS_MESSAGES_CONSUMED.labels(topic=topic).inc()
+            msg_headers = msg.headers() if hasattr(msg, "headers") else None
+            if msg_headers:
+                self._last_batch_headers = msg_headers
 
             incoming_order = (event_ts, event_seq)
             pending_entry = pending_updates.get(redis_key)
@@ -301,20 +307,27 @@ class MarketStateConsumer:
 
         items = list(pending_updates.items())
         started_at = time.perf_counter()
-        pipe = self.redis_client.pipeline(transaction=False)
-        for redis_key, (event_ts, event_seq, _topic, data) in items:
-            self._update_script(
-                keys=[redis_key],
-                args=build_lua_args(
-                    data,
-                    event_ts,
-                    event_seq=event_seq,
-                    ttl_seconds=self.key_ttl_seconds,
-                ),
-                client=pipe,
-            )
+        with start_linked_consumer_span(
+            self._tracer,
+            "redis.flush_batch",
+            msg_headers=self._last_batch_headers,
+            attributes={"redis.pipeline_keys": len(items)},
+        ):
+            pipe = self.redis_client.pipeline(transaction=False)
+            for redis_key, (event_ts, event_seq, _topic, data) in items:
+                self._update_script(
+                    keys=[redis_key],
+                    args=build_lua_args(
+                        data,
+                        event_ts,
+                        event_seq=event_seq,
+                        ttl_seconds=self.key_ttl_seconds,
+                    ),
+                    client=pipe,
+                )
 
-        results = pipe.execute()
+            results = pipe.execute()
+        self._last_batch_headers = None
         REDIS_FLUSH_DURATION.observe(time.perf_counter() - started_at)
 
         written = 0

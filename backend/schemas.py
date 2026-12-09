@@ -63,3 +63,31 @@ class TradeItem(BaseModel):
     trade_time: datetime
     exchange: str | None = None
 
+
+class ProductConfigItem(BaseModel):
+    product_id: str
+    is_active: bool
+    whale_threshold_usd: float
+    updated_at: datetime
+
+
+class ProductConfigUpdate(BaseModel):
+    is_active: bool | None = None
+    whale_threshold_usd: float | None = None
+
+
+class AlertRuleItem(BaseModel):
+    rule_id: int
+    product_id: str
+    condition_type: str
+    threshold: float
+    enabled: bool
+    created_at: datetime
+
+
+class AlertRuleCreate(BaseModel):
+    product_id: str
+    condition_type: str
+    threshold: float
+    enabled: bool = True
+

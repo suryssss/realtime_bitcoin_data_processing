@@ -1,0 +1,81 @@
+name: "Terraform — Validate & Plan"
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "infra/terraform/**"
+      - ".github/workflows/terraform.yml"
+  pull_request:
+    paths:
+      - "infra/terraform/**"
+      - ".github/workflows/terraform.yml"
+  workflow_dispatch:
+    inputs:
+      apply:
+        description: "Run terraform apply after plan?"
+        required: true
+        default: false
+        type: boolean
+
+jobs:
+  terraform:
+    name: "Terraform Format, Validate & Plan"
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: infra/terraform
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.9.8"
+
+      - name: Terraform Format Check
+        run: terraform fmt -check -recursive
+
+      - name: Terraform Init (No Backend)
+        run: terraform init -backend=false
+
+      - name: Terraform Validate
+        run: terraform validate
+
+      - name: Terraform Plan
+        if: ${{ vars.CONFLUENT_KAFKA_CLUSTER_ID != '' }}
+        env:
+          TF_VAR_confluent_kafka_cluster_id: ${{ vars.CONFLUENT_KAFKA_CLUSTER_ID }}
+          TF_VAR_confluent_kafka_rest_endpoint: ${{ vars.CONFLUENT_KAFKA_REST_ENDPOINT }}
+          TF_VAR_bootstrap_servers: ${{ secrets.BOOTSTRAP_SERVERS }}
+          TF_VAR_kafka_api_key: ${{ secrets.KAFKA_API_KEY }}
+          TF_VAR_kafka_api_secret: ${{ secrets.KAFKA_API_SECRET }}
+          TF_VAR_schema_registry_cluster_id: ${{ vars.SCHEMA_REGISTRY_CLUSTER_ID }}
+          TF_VAR_schema_registry_rest_endpoint: ${{ secrets.SCHEMA_REGISTRY_URL }}
+          TF_VAR_schema_registry_api_key: ${{ secrets.SCHEMA_REGISTRY_API_KEY }}
+          TF_VAR_schema_registry_api_secret: ${{ secrets.SCHEMA_REGISTRY_API_SECRET }}
+          TF_VAR_databricks_host: ${{ secrets.DATABRICKS_HOST }}
+          TF_VAR_databricks_token: ${{ secrets.DATABRICKS_TOKEN }}
+        run: |
+          terraform init
+          terraform plan -no-color
+
+      - name: Terraform Apply
+        if: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.apply == true && vars.CONFLUENT_KAFKA_CLUSTER_ID != '' }}
+        env:
+          TF_VAR_confluent_kafka_cluster_id: ${{ vars.CONFLUENT_KAFKA_CLUSTER_ID }}
+          TF_VAR_confluent_kafka_rest_endpoint: ${{ vars.CONFLUENT_KAFKA_REST_ENDPOINT }}
+          TF_VAR_bootstrap_servers: ${{ secrets.BOOTSTRAP_SERVERS }}
+          TF_VAR_kafka_api_key: ${{ secrets.KAFKA_API_KEY }}
+          TF_VAR_kafka_api_secret: ${{ secrets.KAFKA_API_SECRET }}
+          TF_VAR_schema_registry_cluster_id: ${{ vars.SCHEMA_REGISTRY_CLUSTER_ID }}
+          TF_VAR_schema_registry_rest_endpoint: ${{ secrets.SCHEMA_REGISTRY_URL }}
+          TF_VAR_schema_registry_api_key: ${{ secrets.SCHEMA_REGISTRY_API_KEY }}
+          TF_VAR_schema_registry_api_secret: ${{ secrets.SCHEMA_REGISTRY_API_SECRET }}
+          TF_VAR_databricks_host: ${{ secrets.DATABRICKS_HOST }}
+          TF_VAR_databricks_token: ${{ secrets.DATABRICKS_TOKEN }}
+        run: terraform apply -auto-approve -no-color
+

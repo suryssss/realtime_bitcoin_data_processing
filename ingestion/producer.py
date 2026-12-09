@@ -20,8 +20,17 @@ from ingestion.metrics import (  # noqa: E402
     KAFKA_DELIVERY_BY_PRODUCT,
     KAFKA_DELIVERY_ERRORS,
 )
+from processing.common.tracing import init_tracing, inject_trace_headers  # noqa: E402
 
 logger = logging.getLogger("marketpulse-ingestion")
+_tracer = None
+
+
+def _get_tracer():
+    global _tracer
+    if _tracer is None:
+        _tracer = init_tracing("marketpulse-ingestion")
+    return _tracer
 
 # Load Avro schema from schemas/
 SCHEMA_PATH = BASE_DIR / "schemas" / "trade.avsc"
@@ -92,28 +101,41 @@ def create_avro_serializer() -> AvroSerializer:
 
 def publish_trade(producer: Producer, serializer: AvroSerializer, trade: dict) -> None:
     """Serialize a validated trade to Confluent Avro wire format and enqueue to Kafka."""
-    serialized_value = serializer(
-        trade,
-        SerializationContext("trades.raw", MessageField.VALUE),
-    )
-
-    try:
-        producer.produce(
-            topic="trades.raw",
-            key=str(trade["product_id"]),
-            value=serialized_value,
-            callback=delivery_report,
+    tracer = _get_tracer()
+    with tracer.start_as_current_span(
+        "kafka.produce",
+        attributes={
+            "messaging.system": "kafka",
+            "messaging.destination.name": "trades.raw",
+            "marketpulse.product_id": str(trade.get("product_id", "")),
+            "marketpulse.trade_id": str(trade.get("trade_id", "")),
+        },
+    ):
+        serialized_value = serializer(
+            trade,
+            SerializationContext("trades.raw", MessageField.VALUE),
         )
-    except BufferError:
-        producer.poll(0.2)
-        producer.produce(
-            topic="trades.raw",
-            key=str(trade["product_id"]),
-            value=serialized_value,
-            callback=delivery_report,
-        )
+        headers = inject_trace_headers()
 
-    producer.poll(0)
+        try:
+            producer.produce(
+                topic="trades.raw",
+                key=str(trade["product_id"]),
+                value=serialized_value,
+                headers=headers,
+                callback=delivery_report,
+            )
+        except BufferError:
+            producer.poll(0.2)
+            producer.produce(
+                topic="trades.raw",
+                key=str(trade["product_id"]),
+                value=serialized_value,
+                headers=headers,
+                callback=delivery_report,
+            )
+
+        producer.poll(0)
 
 
 if __name__ == "__main__":
