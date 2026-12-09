@@ -7,20 +7,27 @@
   "graphTooltip": 1,
   "id": null,
   "links": [],
-  "liveNow": false,
+  "liveNow": true,
   "panels": [
+    {
+      "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 0 },
+      "id": 100,
+      "title": "System Health & Real-Time Status",
+      "type": "row"
+    },
     {
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "fieldConfig": {
         "defaults": {
           "mappings": [
-            { "options": { "0": { "color": "red", "text": "DISCONNECTED" }, "1": { "color": "green", "text": "CONNECTED" } }, "type": "value" }
+            { "options": { "0": { "color": "red", "text": "DOWN" }, "1": { "color": "green", "text": "CONNECTED" } }, "type": "value" }
           ]
         }
       },
-      "gridPos": { "h": 4, "w": 6, "x": 0, "y": 0 },
+      "gridPos": { "h": 4, "w": 4, "x": 0, "y": 1 },
       "id": 1,
-      "title": "WebSocket Status",
+      "title": "Coinbase WS",
       "type": "stat",
       "targets": [{ "expr": "marketpulse_ws_connected", "refId": "A" }]
     },
@@ -33,83 +40,232 @@
           ]
         }
       },
-      "gridPos": { "h": 4, "w": 6, "x": 6, "y": 0 },
+      "gridPos": { "h": 4, "w": 4, "x": 4, "y": 1 },
       "id": 2,
-      "title": "Redis Consumer Status",
+      "title": "Redis Consumer",
       "type": "stat",
       "targets": [{ "expr": "marketpulse_redis_consumer_up", "refId": "A" }]
     },
     {
       "datasource": { "type": "prometheus", "uid": "prometheus" },
-      "fieldConfig": { "defaults": { "unit": "s" } },
-      "gridPos": { "h": 4, "w": 6, "x": 12, "y": 0 },
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [
+            { "options": { "0": { "color": "red", "text": "DOWN" }, "1": { "color": "green", "text": "UP" } }, "type": "value" }
+          ]
+        }
+      },
+      "gridPos": { "h": 4, "w": 4, "x": 8, "y": 1 },
       "id": 3,
-      "title": "WebSocket Feed Staleness",
+      "title": "Postgres Consumer",
+      "type": "stat",
+      "targets": [{ "expr": "marketpulse_postgres_consumer_up", "refId": "A" }]
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [
+            { "options": { "0": { "color": "red", "text": "DOWN" }, "1": { "color": "green", "text": "UP" } }, "type": "value" }
+          ]
+        }
+      },
+      "gridPos": { "h": 4, "w": 4, "x": 12, "y": 1 },
+      "id": 4,
+      "title": "Redis Server",
+      "type": "stat",
+      "targets": [{ "expr": "redis_up", "refId": "A" }]
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": { "defaults": { "unit": "s", "decimals": 2 } },
+      "gridPos": { "h": 4, "w": 4, "x": 16, "y": 1 },
+      "id": 5,
+      "title": "Feed Staleness",
       "type": "stat",
       "targets": [{ "expr": "time() - marketpulse_last_message_timestamp_seconds", "refId": "A" }]
     },
     {
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "fieldConfig": { "defaults": { "unit": "short" } },
-      "gridPos": { "h": 4, "w": 6, "x": 18, "y": 0 },
-      "id": 4,
-      "title": "WebSocket Reconnections",
-      "type": "stat",
-      "targets": [{ "expr": "marketpulse_ws_reconnections_total", "refId": "A" }]
-    },
-    {
-      "datasource": { "type": "prometheus", "uid": "prometheus" },
-      "fieldConfig": { "defaults": { "unit": "ops" } },
-      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 4 },
-      "id": 5,
-      "title": "Ingested Trades/sec by Product & Status",
-      "type": "timeseries",
-      "targets": [{ "expr": "sum by (product_id, status) (rate(marketpulse_trades_by_product_total[1m]))", "legendFormat": "{{product_id}} ({{status}})", "refId": "A" }]
-    },
-    {
-      "datasource": { "type": "prometheus", "uid": "prometheus" },
-      "fieldConfig": { "defaults": { "unit": "ops" } },
-      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 4 },
+      "gridPos": { "h": 4, "w": 4, "x": 20, "y": 1 },
       "id": 6,
-      "title": "Kafka Delivery Rate vs Errors",
+      "title": "Active Frontend WS",
+      "type": "stat",
+      "targets": [{ "expr": "sum(marketpulse_api_ws_connections_active)", "refId": "A" }]
+    },
+    {
+      "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 5 },
+      "id": 101,
+      "title": "Ingestion & Kafka Producer",
+      "type": "row"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": { "defaults": { "unit": "ops" } },
+      "gridPos": { "h": 8, "w": 8, "x": 0, "y": 6 },
+      "id": 7,
+      "title": "Trades/sec by Product & Status",
       "type": "timeseries",
       "targets": [
-        { "expr": "rate(marketpulse_kafka_messages_delivered_total[1m])", "legendFormat": "delivered", "refId": "A" },
-        { "expr": "rate(marketpulse_kafka_delivery_errors_total[1m])", "legendFormat": "delivery_errors", "refId": "B" },
-        { "expr": "rate(marketpulse_kafka_publish_errors_total[1m])", "legendFormat": "publish_errors", "refId": "C" }
+        { "expr": "sum by (product_id, status) (rate(marketpulse_trades_by_product_total[1m]))", "legendFormat": "{{product_id}} ({{status}})", "refId": "A" },
+        { "expr": "rate(marketpulse_trades_received_total[1m])", "legendFormat": "total received", "refId": "B" }
       ]
     },
     {
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "fieldConfig": { "defaults": { "unit": "ops" } },
-      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 12 },
-      "id": 7,
-      "title": "Redis Consumer Writes vs Stale Skips",
+      "gridPos": { "h": 8, "w": 8, "x": 8, "y": 6 },
+      "id": 8,
+      "title": "Kafka Deliveries & Errors by Product",
       "type": "timeseries",
       "targets": [
-        { "expr": "sum by (topic) (rate(marketpulse_redis_writes_total[1m]))", "legendFormat": "writes ({{topic}})", "refId": "A" },
-        { "expr": "sum by (topic, layer) (rate(marketpulse_redis_stale_skipped_total[1m]))", "legendFormat": "stale {{layer}} ({{topic}})", "refId": "B" },
-        { "expr": "sum by (topic) (rate(marketpulse_redis_decode_errors_total[1m]))", "legendFormat": "decode_errors ({{topic}})", "refId": "C" }
+        { "expr": "sum by (product_id, status) (rate(marketpulse_kafka_delivery_by_product_total[1m]))", "legendFormat": "{{product_id}} ({{status}})", "refId": "A" },
+        { "expr": "rate(marketpulse_kafka_publish_errors_total[1m])", "legendFormat": "publish_errors", "refId": "B" },
+        { "expr": "rate(marketpulse_kafka_delivery_errors_total[1m])", "legendFormat": "delivery_errors", "refId": "C" }
+      ]
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": { "defaults": { "unit": "ops" } },
+      "gridPos": { "h": 8, "w": 8, "x": 16, "y": 6 },
+      "id": 9,
+      "title": "WebSocket Frames, Events & Reconnects",
+      "type": "timeseries",
+      "targets": [
+        { "expr": "rate(marketpulse_ws_messages_received_total[1m])", "legendFormat": "ws_messages/s", "refId": "A" },
+        { "expr": "sum by (event_type) (rate(marketpulse_ws_events_total[1m]))", "legendFormat": "event ({{event_type}})", "refId": "B" },
+        { "expr": "increase(marketpulse_ws_reconnections_total[5m])", "legendFormat": "reconnects (5m)", "refId": "C" }
+      ]
+    },
+    {
+      "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 14 },
+      "id": 102,
+      "title": "Redis Serving Cache & End-to-End Lag",
+      "type": "row"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": { "defaults": { "unit": "ops" } },
+      "gridPos": { "h": 8, "w": 8, "x": 0, "y": 15 },
+      "id": 10,
+      "title": "Redis Consumer Throughput & Skips",
+      "type": "timeseries",
+      "targets": [
+        { "expr": "sum by (topic) (rate(marketpulse_redis_messages_consumed_total[1m]))", "legendFormat": "consumed ({{topic}})", "refId": "A" },
+        { "expr": "sum by (topic) (rate(marketpulse_redis_writes_total[1m]))", "legendFormat": "writes ({{topic}})", "refId": "B" },
+        { "expr": "sum by (topic, layer) (rate(marketpulse_redis_stale_skipped_total[1m]))", "legendFormat": "stale {{layer}} ({{topic}})", "refId": "C" },
+        { "expr": "sum by (topic) (rate(marketpulse_redis_decode_errors_total[1m]))", "legendFormat": "decode_errors ({{topic}})", "refId": "D" }
+      ]
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": { "defaults": { "unit": "s", "decimals": 3 } },
+      "gridPos": { "h": 8, "w": 8, "x": 8, "y": 15 },
+      "id": 11,
+      "title": "Ingestion-to-Redis Event Lag & Flush Latency",
+      "type": "timeseries",
+      "targets": [
+        { "expr": "clamp_min(marketpulse_last_trade_timestamp_seconds - on(product_id) marketpulse_redis_last_event_timestamp_seconds{topic=\"trades.raw\"}, 0)", "legendFormat": "e2e lag {{product_id}}", "refId": "A" },
+        { "expr": "histogram_quantile(0.95, sum(rate(marketpulse_redis_flush_duration_seconds_bucket[1m])) by (le))", "legendFormat": "redis flush p95", "refId": "B" },
+        { "expr": "histogram_quantile(0.50, sum(rate(marketpulse_redis_flush_duration_seconds_bucket[1m])) by (le))", "legendFormat": "redis flush p50", "refId": "C" }
+      ]
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": { "defaults": { "unit": "short" } },
+      "gridPos": { "h": 8, "w": 8, "x": 16, "y": 15 },
+      "id": 12,
+      "title": "Redis Server Ops, Memory & Tracked Keys",
+      "type": "timeseries",
+      "targets": [
+        { "expr": "rate(redis_commands_processed_total[1m])", "legendFormat": "redis commands/s", "refId": "A" },
+        { "expr": "redis_connected_clients", "legendFormat": "connected clients", "refId": "B" },
+        { "expr": "marketpulse_redis_tracked_keys", "legendFormat": "tracked keys", "refId": "C" },
+        { "expr": "redis_memory_used_bytes / 1048576", "legendFormat": "memory MB", "refId": "D" }
+      ]
+    },
+    {
+      "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 23 },
+      "id": 103,
+      "title": "Neon PostgreSQL Sink Consumer",
+      "type": "row"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": { "defaults": { "unit": "ops" } },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 24 },
+      "id": 13,
+      "title": "Postgres Rows Written/sec & Consumed",
+      "type": "timeseries",
+      "targets": [
+        { "expr": "sum by (table) (rate(marketpulse_postgres_rows_written_total[1m]))", "legendFormat": "rows ({{table}})", "refId": "A" },
+        { "expr": "sum by (topic) (rate(marketpulse_postgres_messages_consumed_total[1m]))", "legendFormat": "consumed ({{topic}})", "refId": "B" },
+        { "expr": "sum by (topic) (rate(marketpulse_postgres_decode_errors_total[1m]))", "legendFormat": "decode_errors ({{topic}})", "refId": "C" }
       ]
     },
     {
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "fieldConfig": { "defaults": { "unit": "s" } },
-      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 12 },
-      "id": 8,
-      "title": "Redis Flush Latency (p50 / p95)",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 24 },
+      "id": 14,
+      "title": "Postgres Batch Flush Latency & Retries",
       "type": "timeseries",
       "targets": [
-        { "expr": "histogram_quantile(0.50, sum(rate(marketpulse_redis_flush_duration_seconds_bucket[1m])) by (le))", "legendFormat": "p50", "refId": "A" },
-        { "expr": "histogram_quantile(0.95, sum(rate(marketpulse_redis_flush_duration_seconds_bucket[1m])) by (le))", "legendFormat": "p95", "refId": "B" }
+        { "expr": "histogram_quantile(0.50, sum(rate(marketpulse_postgres_flush_duration_seconds_bucket[1m])) by (le))", "legendFormat": "flush p50", "refId": "A" },
+        { "expr": "histogram_quantile(0.95, sum(rate(marketpulse_postgres_flush_duration_seconds_bucket[1m])) by (le))", "legendFormat": "flush p95", "refId": "B" },
+        { "expr": "increase(marketpulse_postgres_flush_retries_total[5m])", "legendFormat": "retries (5m)", "refId": "C" }
+      ]
+    },
+    {
+      "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 32 },
+      "id": 104,
+      "title": "FastAPI Backend API & WebSockets",
+      "type": "row"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": { "defaults": { "unit": "ops" } },
+      "gridPos": { "h": 8, "w": 8, "x": 0, "y": 33 },
+      "id": 15,
+      "title": "API Requests/sec by Endpoint & Status",
+      "type": "timeseries",
+      "targets": [
+        { "expr": "sum by (endpoint, status_code) (rate(marketpulse_api_requests_total[1m]))", "legendFormat": "{{endpoint}} ({{status_code}})", "refId": "A" }
+      ]
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": { "defaults": { "unit": "s" } },
+      "gridPos": { "h": 8, "w": 8, "x": 8, "y": 33 },
+      "id": 16,
+      "title": "API Request Latency (p50 / p95)",
+      "type": "timeseries",
+      "targets": [
+        { "expr": "histogram_quantile(0.50, sum(rate(marketpulse_api_request_duration_seconds_bucket[1m])) by (le))", "legendFormat": "p50", "refId": "A" },
+        { "expr": "histogram_quantile(0.95, sum(rate(marketpulse_api_request_duration_seconds_bucket[1m])) by (le))", "legendFormat": "p95", "refId": "B" }
+      ]
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": { "defaults": { "unit": "short" } },
+      "gridPos": { "h": 8, "w": 8, "x": 16, "y": 33 },
+      "id": 17,
+      "title": "Active WebSocket Clients by Product",
+      "type": "timeseries",
+      "targets": [
+        { "expr": "marketpulse_api_ws_connections_active", "legendFormat": "{{product_id}}", "refId": "A" }
       ]
     }
   ],
   "refresh": "5s",
   "schemaVersion": 39,
-  "tags": ["marketpulse", "kafka", "redis"],
+  "tags": ["marketpulse", "kafka", "redis", "postgres", "fastapi"],
   "time": { "from": "now-15m", "to": "now" },
   "title": "MarketPulse Streaming Pipeline",
   "uid": "marketpulse-pipeline"
 }
-

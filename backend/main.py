@@ -1,0 +1,96 @@
+import asyncio
+import logging
+import os
+import sys
+import time
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+from fastapi import FastAPI, Request
+from fastapi.middleware.cors import CORSMiddleware
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+if str(BASE_DIR) not in sys.path:
+    sys.path.insert(0, str(BASE_DIR))
+
+if sys.platform == "win32":
+    asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
+
+from backend.config import CORS_ORIGINS  # noqa: E402
+from backend.db import create_pg_pool, create_redis_client  # noqa: E402
+from backend.metrics import API_REQUEST_DURATION, API_REQUESTS_TOTAL  # noqa: E402
+from backend.routes.health import router as health_router  # noqa: E402
+from backend.routes.market import router as market_router  # noqa: E402
+from backend.routes.ws import router as ws_router  # noqa: E402
+
+logging.basicConfig(
+    level=os.getenv("LOG_LEVEL", "INFO").upper(),
+    format="%(asctime)s | %(levelname)s | %(message)s",
+)
+logger = logging.getLogger("marketpulse-api")
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    pg_pool = create_pg_pool()
+    redis_client = create_redis_client()
+    await pg_pool.open(wait=False)
+
+    app.state.pg_pool = pg_pool
+    app.state.redis = redis_client
+    logger.info("FastAPI backend initialized (Redis + PostgreSQL pool ready)")
+
+    try:
+        yield
+    finally:
+        await redis_client.aclose()
+        await pg_pool.close()
+        logger.info("FastAPI backend resources closed")
+
+
+def create_app() -> FastAPI:
+    app = FastAPI(
+        title="MarketPulse API",
+        version="1.0.0",
+        description="Real-time market serving API backed by Redis (hot state) and Neon PostgreSQL (history).",
+        lifespan=lifespan,
+    )
+
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=CORS_ORIGINS,
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+    @app.middleware("http")
+    async def prometheus_middleware(request: Request, call_next):
+        started = time.perf_counter()
+        status_code = 500
+        try:
+            response = await call_next(request)
+            status_code = response.status_code
+            return response
+        finally:
+            route = request.scope.get("route")
+            endpoint = getattr(route, "path", request.url.path)
+            if endpoint != "/metrics":
+                API_REQUESTS_TOTAL.labels(
+                    method=request.method,
+                    endpoint=endpoint,
+                    status_code=str(status_code),
+                ).inc()
+                API_REQUEST_DURATION.labels(
+                    method=request.method,
+                    endpoint=endpoint,
+                ).observe(time.perf_counter() - started)
+
+    app.include_router(health_router)
+    app.include_router(market_router)
+    app.include_router(ws_router)
+    return app
+
+
+app = create_app()
+

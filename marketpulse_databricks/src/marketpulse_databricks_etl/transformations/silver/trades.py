@@ -1,7 +1,7 @@
 from pyspark import pipelines as dp
 from pyspark.sql.functions import col, current_timestamp, to_timestamp
 
-from marketpulse_databricks.avro_utils import decode_confluent_avro
+from avro_utils import decode_confluent_avro
 
 # Fallback Avro schema matching schemas/trade.avsc
 TRADE_AVRO_SCHEMA = """{

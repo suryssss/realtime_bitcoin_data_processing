@@ -15,6 +15,10 @@ scrape_configs:
     static_configs:
       - targets: ["marketpulse-postgres-consumer:8002"]
 
+  - job_name: "marketpulse-backend"
+    static_configs:
+      - targets: ["backend:8080"]
+
   - job_name: "redis-exporter"
     static_configs:
       - targets: ["redis-exporter:9121"]
